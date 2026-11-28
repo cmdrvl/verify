@@ -469,8 +469,10 @@ fn evaluate_batch(
 ) -> Result<VerifyReport, VerifyReport> {
     let (connection, registry) = context.into_parts();
     let lookalikes = LookalikeColumns::of(&registry);
-    let compares_strings =
-        |rule: &Rule| lookalikes.rule_compares_strings(rule, &constraints.bindings);
+    let compares_strings = |rule: &Rule| {
+        lookalikes.rule_compares_strings(rule, &constraints.bindings)
+            && !lookalikes.compares_with_a_typed_date(rule, &registry)
+    };
     // Rules keep keys typed; queries read them as text. Without such a key the two string
     // readings are the same, and one serves both.
     let rule_keys = if lookalikes.has_lookalike_key(&constraints.bindings) {

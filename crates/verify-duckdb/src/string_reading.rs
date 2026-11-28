@@ -12,7 +12,7 @@ use verify_core::constraint::{
     Binding, Check, ColumnReference, MembershipOperand, PredicateExpression, PredicateOperand, Rule,
 };
 
-use crate::{BindingRegistry, bindings::inferred_from_strings};
+use crate::{BindingRegistry, bindings::inferred_from_strings, duckdb_type_is_temporal};
 
 /// By binding, the columns the JSON reader typed from what their strings look like.
 #[derive(Debug, Clone, Default)]
@@ -180,5 +180,87 @@ fn predicate_uses<'a>(
             }
         }
         PredicateExpression::Not { not } => predicate_uses(anchor, not, uses),
+    }
+}
+
+/// A column as `(binding, field)`.
+type Named<'a> = (&'a str, &'a str);
+
+impl LookalikeColumns {
+    /// Whether a rule tests such a column for equality with a date or time column that no
+    /// JSON reader typed (CSV, workbook, Parquet). That is a comparison of dates by the
+    /// documented rules, which the strings cannot make, so the rule stays typed as a whole.
+    pub fn compares_with_a_typed_date(&self, rule: &Rule, registry: &BindingRegistry) -> bool {
+        let typed_date = |(binding, field): Named<'_>| {
+            !self.contains(binding, field)
+                && registry
+                    .get(binding)
+                    .and_then(|loaded| loaded.column(field))
+                    .is_some_and(|column| duckdb_type_is_temporal(&column.data_type))
+        };
+        compared_columns(&rule.check)
+            .into_iter()
+            .any(|(left, right)| {
+                (self.contains(left.0, left.1) && typed_date(right))
+                    || (self.contains(right.0, right.1) && typed_date(left))
+            })
+    }
+}
+
+/// The pairs of columns a rule tests for equality.
+fn compared_columns(check: &Check) -> Vec<(Named<'_>, Named<'_>)> {
+    match check {
+        Check::ForeignKey {
+            binding,
+            columns,
+            ref_binding,
+            ref_columns,
+        } => columns
+            .iter()
+            .zip(ref_columns)
+            .map(|(column, referenced)| {
+                (
+                    (binding.as_str(), column.as_str()),
+                    (ref_binding.as_str(), referenced.as_str()),
+                )
+            })
+            .collect(),
+        Check::Predicate { binding, expr } => {
+            let mut pairs = Vec::new();
+            predicate_pairs(binding, expr, &mut pairs);
+            pairs
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn predicate_pairs<'a>(
+    anchor: &'a str,
+    expression: &'a PredicateExpression,
+    pairs: &mut Vec<(Named<'a>, Named<'a>)>,
+) {
+    match expression {
+        PredicateExpression::Eq { eq: operands } | PredicateExpression::Ne { ne: operands } => {
+            if let [
+                PredicateOperand::Column(left),
+                PredicateOperand::Column(right),
+            ] = operands
+            {
+                let named = |column: &'a ColumnReference| {
+                    let binding = column.binding.as_deref().unwrap_or(anchor);
+                    (binding, column.column.as_str())
+                };
+                pairs.push((named(left), named(right)));
+            }
+        }
+        PredicateExpression::And { and: expressions }
+        | PredicateExpression::Or { or: expressions } => {
+            for expression in expressions {
+                predicate_pairs(anchor, expression, pairs);
+            }
+        }
+        PredicateExpression::Not { not } => predicate_pairs(anchor, not, pairs),
+        // `in` compares with literals; the others do not test equality.
+        _ => {}
     }
 }

@@ -1030,6 +1030,11 @@ the other. CSV carries no types and is not covered by this rule.
   object, a rule that needs the string reading refuses with `E_FORMAT_DETECT`.
   A file that changes between the two readings refuses with `E_IO`.
 
+A CSV, workbook or Parquet date is a date. A `predicate` or `foreign_key` rule
+that tests such a JSON column for equality with a date or time column of one of
+those formats keeps the typed reading as a whole, with the verdicts and refusals
+that reading gives, whatever else the rule compares.
+
 ### Rule identity and determinism
 
 Every rule must have:

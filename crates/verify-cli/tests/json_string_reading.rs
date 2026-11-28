@@ -26,15 +26,26 @@ fn constraints(declared: &[&str], portability: &str, check: Value) -> Value {
     })
 }
 
-/// The report of one `verify run`, with every table bound as `<name>.jsonl`.
+/// The report of one `verify run`, with every table bound as `<name>.jsonl`, or as
+/// `<name>.csv` where `csv` names it.
 fn report(directory: &Path, constraints: &Value, tables: Tables<'_>) -> Value {
+    report_with_csv(directory, constraints, tables, &[])
+}
+
+fn report_with_csv(
+    directory: &Path,
+    constraints: &Value,
+    tables: Tables<'_>,
+    csv: &[&str],
+) -> Value {
     let compiled = directory.join("constraints.verify.json");
     fs::write(&compiled, constraints.to_string()).expect("constraints written");
     let mut command = Command::new(env!("CARGO_BIN_EXE_verify")); // ubs:ignore — test binary path.
     command.arg("run").arg(&compiled);
     for (name, lines) in tables {
-        let path = directory.join(format!("{name}.jsonl"));
-        fs::write(&path, lines).expect("jsonl written");
+        let extension = if csv.contains(name) { "csv" } else { "jsonl" };
+        let path = directory.join(format!("{name}.{extension}"));
+        fs::write(&path, lines).expect("table written");
         command
             .arg("--bind")
             .arg(format!("{name}={}", path.display()));
@@ -243,6 +254,65 @@ fn a_catalog_query_sees_only_the_bound_tables() {
                 "SELECT table_name AS key__id FROM duckdb_tables() WHERE table_name <> 'input'",
             ),
             "PASS",
+        ),
+    ]);
+}
+
+/// A CSV date is a date by the documented rules, so a rule comparing a JSON string with one
+/// keeps the typed reading as a whole, with the verdicts that reading gives.
+#[test]
+fn a_rule_comparing_json_strings_with_csv_dates_stays_typed() {
+    let rows = "{\"id\":\"r0\",\"d\":\"2024-1-5\",\"v\":\"Infinity\",\"w\":\"infinity\"}\n";
+    let judge = |day: &str, expression: Value| {
+        let csv = format!("id,d,e\nr0,{day},x\n");
+        let check = json!({ "op": "predicate", "binding": "input", "expr": expression });
+        let directory = tempdir().expect("scratch");
+        let report = report_with_csv(
+            directory.path(),
+            &constraints(&["input", "twin"], "batch_only", check),
+            &[("input", rows), ("twin", csv.as_str())],
+            &["twin"],
+        );
+        match report["refusal"]["code"].as_str() {
+            Some(code) => code.to_owned(),
+            None => report["outcome"].as_str().expect("outcome").to_owned(),
+        }
+    };
+    let there = json!({ "binding": "twin", "column": "d" });
+    let same_day = json!({ "eq": [{ "column": "d" }, there] });
+    assert_all(vec![
+        (
+            "eq, same day",
+            judge("2024-01-05", same_day.clone()),
+            "PASS",
+        ),
+        (
+            "ne, same day",
+            judge("2024-01-05", json!({ "ne": [{ "column": "d" }, there] })),
+            "FAIL",
+        ),
+        (
+            "eq, other day",
+            judge("2024-01-06", same_day.clone()),
+            "FAIL",
+        ),
+        // The whole rule: the released wrong PASS on the second equality stays with it.
+        (
+            "beside an equality of two JSON strings",
+            judge(
+                "2024-01-05",
+                json!({ "and": [same_day, { "eq": [{ "column": "v" }, { "column": "w" }] }] }),
+            ),
+            "PASS",
+        ),
+        // A CSV column that is not a date does not keep the rule typed.
+        (
+            "a JSON string against CSV text",
+            judge(
+                "2024-01-05",
+                json!({ "eq": [{ "column": "v" }, { "binding": "twin", "column": "e" }] }),
+            ),
+            "FAIL",
         ),
     ]);
 }
