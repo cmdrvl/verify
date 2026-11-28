@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
@@ -419,6 +419,19 @@ pub fn load_binding_registry(
     inputs: Vec<BatchBindingInput>,
     limits: BatchBindingLimits,
 ) -> Result<BindingRegistry, BatchBindingError> {
+    load_registry(connection, constraints, inputs, limits, None)
+}
+
+/// With `typed`, the registry the typed reading loaded, this loads the string reading of
+/// the same files: each table is still created once, with every JSON column that was typed
+/// from its strings declared VARCHAR.
+pub(crate) fn load_registry(
+    connection: &Connection,
+    constraints: &ConstraintSet,
+    inputs: Vec<BatchBindingInput>,
+    limits: BatchBindingLimits,
+    typed: Option<&BindingRegistry>,
+) -> Result<BindingRegistry, BatchBindingError> {
     let declared = constraints
         .bindings
         .iter()
@@ -456,6 +469,7 @@ pub fn load_binding_registry(
             path,
             sheet.as_deref(),
             limits,
+            typed.and_then(|registry| registry.get(&declared_binding.name)),
         )?;
         bindings.insert(declared_binding.name.clone(), loaded);
     }
@@ -469,6 +483,7 @@ fn load_single_binding(
     path: PathBuf,
     sheet: Option<&str>,
     limits: BatchBindingLimits,
+    typed: Option<&LoadedBinding>,
 ) -> Result<LoadedBinding, BatchBindingError> {
     let metadata = fs::metadata(&path).map_err(|source| BatchBindingError::Io {
         binding: declared.name.clone(),
@@ -524,7 +539,16 @@ fn load_single_binding(
     let load_path = worksheet_csv
         .as_ref()
         .map_or(path.as_path(), |file| file.path());
-    let load_sql = format.create_sql(&declared.name, load_path);
+    let looks_alike = typed.filter(|typed| {
+        typed
+            .columns
+            .iter()
+            .any(|column| inferred_from_strings(format, column))
+    });
+    let load_sql = match looks_alike {
+        Some(typed) => string_load_sql(connection, format, &declared.name, &path, &typed.columns)?,
+        None => format.create_sql(&declared.name, load_path),
+    };
     connection
         .execute_batch(&load_sql)
         .map_err(|source| BatchBindingError::Load {
@@ -565,6 +589,14 @@ fn load_single_binding(
     }
 
     let content_hash = file_sha256(&path, &declared.name)?;
+    // The report names the bytes of the typed reading, so the second must be of the same.
+    if typed.is_some_and(|typed| typed.metadata.content_hash != content_hash) {
+        return Err(BatchBindingError::Io {
+            binding: declared.name.clone(),
+            path,
+            source: io::Error::other("binding file changed while it was being read"),
+        });
+    }
     Ok(LoadedBinding {
         relation_name: declared.name.clone(),
         declared,
@@ -609,6 +641,97 @@ fn describe_relation(
         columns.push(row?);
     }
     Ok(columns)
+}
+
+/// The column types DuckDB's JSON reader can only have taken from a JSON boolean, number or
+/// string kept as text. Any other scalar type it inferred from what a string looks like.
+const JSON_VALUE_TYPES: &[&str] = &[
+    "BOOLEAN", "BIGINT", "UBIGINT", "HUGEINT", "UHUGEINT", "DOUBLE", "VARCHAR",
+];
+
+/// Whether this column's type came from what a JSON file's strings look like.
+pub(crate) fn inferred_from_strings(format: BindingFormat, column: &BindingColumn) -> bool {
+    matches!(format, BindingFormat::Json | BindingFormat::Jsonl)
+        && !JSON_VALUE_TYPES.contains(&column.data_type.as_str())
+}
+
+/// The load statement of the string reading. JSON says which values are strings, so where the
+/// reader typed one as a date, time, timestamp or UUID, the column is declared VARCHAR, which
+/// keeps each string as written. Every other column keeps the type of the typed reading.
+///
+/// Declared columns are matched to object keys by name. DuckDB renames a key it cannot use as
+/// a column name (keys differing only in case, an empty key), and a renamed column would match
+/// nothing and load as null. So the typed column names must be the file's keys exactly.
+fn string_load_sql(
+    connection: &Connection,
+    format: BindingFormat,
+    relation_name: &str,
+    path: &Path,
+    typed_columns: &[BindingColumn],
+) -> Result<String, BatchBindingError> {
+    let keys =
+        json_object_keys(connection, format, path).map_err(|source| BatchBindingError::Load {
+            binding: relation_name.to_owned(),
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let names = typed_columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<BTreeSet<_>>();
+    if names != keys {
+        return Err(BatchBindingError::FormatDetect {
+            binding: relation_name.to_owned(),
+            path: path.to_path_buf(),
+            detail: "cannot compare its date-like, time-like or UUID-like strings as text: \
+                     the column names are not the object keys (rows that are not objects, an \
+                     empty key, or keys differing only in case)"
+                .to_owned(),
+        });
+    }
+
+    let columns = typed_columns
+        .iter()
+        .map(|column| {
+            let data_type = if inferred_from_strings(format, column) {
+                "VARCHAR"
+            } else {
+                column.data_type.as_str()
+            };
+            format!("'{}': '{data_type}'", column.name.replace('\'', "''"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let reader = if format == BindingFormat::Jsonl {
+        "read_ndjson_auto"
+    } else {
+        "read_json_auto"
+    };
+    Ok(format!(
+        "CREATE TEMP TABLE {} AS SELECT * FROM {reader}('{}', columns={{{columns}}});",
+        quote_identifier(relation_name),
+        sql_string_literal(path)
+    ))
+}
+
+/// Every key of every top-level object in a JSON or JSONL file, as written.
+fn json_object_keys(
+    connection: &Connection,
+    format: BindingFormat,
+    path: &Path,
+) -> duckdb::Result<BTreeSet<String>> {
+    let reader = if format == BindingFormat::Jsonl {
+        "read_ndjson_objects"
+    } else {
+        "read_json_objects_auto"
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT DISTINCT unnest(json_keys(json)) FROM {reader}('{}')",
+        sql_string_literal(path)
+    ))?;
+    statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect()
 }
 
 fn count_rows(connection: &Connection, relation_name: &str) -> duckdb::Result<u64> {

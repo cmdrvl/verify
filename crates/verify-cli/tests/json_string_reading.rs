@@ -185,6 +185,25 @@ fn a_query_rule_never_passes_where_the_typed_reading_does_not() {
     ]);
 }
 
+/// A row that is not an object has no key to declare as text. A typed PASS then has no string
+/// reading to confirm it; a typed violation needs none.
+#[test]
+fn a_query_pass_over_rows_that_are_not_objects_refuses() {
+    let tables: Tables<'_> = &[("input", "\"2024-01-31\"\n")];
+    assert_all(vec![
+        (
+            "typed pass",
+            query(tables, "SELECT 'r0' AS key__id FROM input WHERE false"),
+            "E_FORMAT_DETECT",
+        ),
+        (
+            "typed violation",
+            query(tables, "SELECT 'r0' AS key__id FROM input"),
+            "FAIL",
+        ),
+    ]);
+}
+
 /// A query is not confined to the bindings its rule declares.
 #[test]
 fn a_query_rule_gets_both_readings_of_a_table_it_does_not_declare() {

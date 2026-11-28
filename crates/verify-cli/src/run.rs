@@ -11,15 +11,18 @@ use verify_core::{
     },
     order::sort_report,
     refusal::RefusalCode,
-    report::{BindingReport, ExecutionMode, InputVerification, Outcome, VerifyReport},
+    report::{
+        BindingReport, ExecutionMode, InputVerification, Outcome, ResultStatus, VerifyReport,
+    },
     validation::{
         portable_relation_columns, routes_to_portable_engine, validate_constraint_predicates,
     },
 };
 use verify_duckdb::{
-    BatchBindingInput, BatchBindingLimits, BindingPredicateError, BindingRegistry,
-    duckdb_cell_to_protocol, duckdb_type_is_temporal, evaluate_binding_predicate,
-    execute_query_rules, prepare_batch_context, query_cells, quote_identifier, verify_locks,
+    BatchBindingError, BatchBindingInput, BatchBindingLimits, BatchContext, BindingPredicateError,
+    BindingRegistry, LookalikeColumns, duckdb_cell_to_protocol, duckdb_type_is_temporal,
+    evaluate_binding_predicate, execute_query_rules, prepare_batch_context, prepare_string_context,
+    query_cells, quote_identifier, verify_locks,
 };
 use verify_engine::{Relation, SummaryEngine, portable_relation, portable_row};
 
@@ -281,17 +284,9 @@ fn run_batch_inner(args: &RunArgs) -> Result<VerifyReport, VerifyReport> {
         max_bytes: args.common.max_bytes,
         max_rows: args.common.max_rows,
     };
-    let context = prepare_batch_context(&constraints, inputs, limits).map_err(|error| {
-        let r = error.to_refusal();
-        VerifyReport::refusal(
-            ExecutionMode::Batch,
-            constraints.constraint_set_id.clone(),
-            constraint_hash.clone(),
-            r.code,
-            r.message,
-            error.detail(),
-        )
-    })?;
+    let strings = StringReading::new(inputs.clone(), limits);
+    let context = prepare_batch_context(&constraints, inputs, limits)
+        .map_err(|error| load_refusal(&constraints, &constraint_hash, &error))?;
 
     // 7. Optional lock verification.
     let lock_results = verify_locks_if_present(
@@ -302,7 +297,13 @@ fn run_batch_inner(args: &RunArgs) -> Result<VerifyReport, VerifyReport> {
     )?;
 
     // 8. Evaluate all rules.
-    evaluate_batch(&constraints, &constraint_hash, context, lock_results)
+    evaluate_batch(
+        &constraints,
+        &constraint_hash,
+        context,
+        strings,
+        lock_results,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -372,17 +373,9 @@ fn run_shortcut_inner(args: &ShortcutArgs) -> Result<VerifyReport, VerifyReport>
     };
 
     // 6. Prepare DuckDB context.
-    let context = prepare_batch_context(&constraints, inputs, limits).map_err(|error| {
-        let r = error.to_refusal();
-        VerifyReport::refusal(
-            ExecutionMode::Batch,
-            constraints.constraint_set_id.clone(),
-            constraint_hash.clone(),
-            r.code,
-            r.message,
-            error.detail(),
-        )
-    })?;
+    let strings = StringReading::new(inputs.clone(), limits);
+    let context = prepare_batch_context(&constraints, inputs, limits)
+        .map_err(|error| load_refusal(&constraints, &constraint_hash, &error))?;
 
     // 7. Optional lock verification.
     let lock_results = verify_locks_if_present(
@@ -393,12 +386,65 @@ fn run_shortcut_inner(args: &ShortcutArgs) -> Result<VerifyReport, VerifyReport>
     )?;
 
     // 8. Evaluate all rules.
-    evaluate_batch(&constraints, &constraint_hash, context, lock_results)
+    evaluate_batch(
+        &constraints,
+        &constraint_hash,
+        context,
+        strings,
+        lock_results,
+    )
 }
 
 /// The hash of an in-memory contract, as the one-step path has no compiled file.
 fn constraint_hash(constraints: &ConstraintSet) -> String {
     sha256_of_bytes(&serde_json::to_vec(constraints).expect("ConstraintSet serializes"))
+}
+
+fn load_refusal(
+    constraints: &ConstraintSet,
+    constraint_hash: &str,
+    error: &BatchBindingError,
+) -> VerifyReport {
+    let r = error.to_refusal();
+    VerifyReport::refusal(
+        ExecutionMode::Batch,
+        constraints.constraint_set_id.clone(),
+        constraint_hash,
+        r.code,
+        r.message,
+        error.detail(),
+    )
+}
+
+/// The string reading of the bindings (bd-yty), loaded only when a rule first needs it.
+struct StringReading {
+    inputs: Vec<BatchBindingInput>,
+    limits: BatchBindingLimits,
+    context: Option<BatchContext>,
+}
+
+impl StringReading {
+    fn new(inputs: Vec<BatchBindingInput>, limits: BatchBindingLimits) -> Self {
+        Self {
+            inputs,
+            limits,
+            context: None,
+        }
+    }
+
+    fn context(
+        &mut self,
+        constraints: &ConstraintSet,
+        constraint_hash: &str,
+        typed: &BindingRegistry,
+    ) -> Result<&BatchContext, VerifyReport> {
+        let context = match self.context.take() {
+            Some(context) => context,
+            None => prepare_string_context(constraints, self.inputs.clone(), self.limits, typed)
+                .map_err(|error| load_refusal(constraints, constraint_hash, &error))?,
+        };
+        Ok(self.context.insert(context))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -408,10 +454,14 @@ fn constraint_hash(constraints: &ConstraintSet) -> String {
 fn evaluate_batch(
     constraints: &ConstraintSet,
     constraint_hash: &str,
-    context: verify_duckdb::BatchContext,
+    context: BatchContext,
+    mut strings: StringReading,
     lock_results: Option<BTreeMap<String, InputVerification>>,
 ) -> Result<VerifyReport, VerifyReport> {
     let (connection, registry) = context.into_parts();
+    let lookalikes = LookalikeColumns::of(&registry);
+    let compares_strings =
+        |rule: &Rule| lookalikes.rule_compares_strings(rule, &constraints.bindings);
 
     // Build binding reports with optional lock verification.
     let mut bindings = registry.binding_reports();
@@ -425,8 +475,34 @@ fn evaluate_batch(
 
     // Materialize DuckDB tables only when at least one rule routes to the
     // portable engine. Pure batch-only runs stay entirely inside DuckDB.
-    let relations = if constraints.rules.iter().any(routes_to_portable_engine) {
-        materialize_all_bindings(&connection, &registry, constraints, constraint_hash)?
+    // Each reading is materialized for its own rules only, so a column that only a
+    // string rule reads cannot fail the typed load.
+    let (string_rules, typed_rules): (Vec<Rule>, Vec<Rule>) = constraints
+        .rules
+        .iter()
+        .cloned()
+        .partition(&compares_strings);
+    let typed = ConstraintSet {
+        rules: typed_rules,
+        ..constraints.clone()
+    };
+    let relations = if typed.rules.iter().any(routes_to_portable_engine) {
+        materialize_all_bindings(&connection, &registry, &typed, constraint_hash)?
+    } else {
+        BTreeMap::new()
+    };
+    let by_string = ConstraintSet {
+        rules: string_rules,
+        ..constraints.clone()
+    };
+    let string_relations = if by_string.rules.iter().any(routes_to_portable_engine) {
+        let second = strings.context(constraints, constraint_hash, &registry)?;
+        materialize_all_bindings(
+            second.connection(),
+            second.bindings(),
+            &by_string,
+            constraint_hash,
+        )?
     } else {
         BTreeMap::new()
     };
@@ -442,10 +518,22 @@ fn evaluate_batch(
     // Evaluate portable rules and binding-qualified batch predicates. Query
     // rules remain on their dedicated batch path below.
     for rule in &constraints.rules {
+        let on_strings = compares_strings(rule);
+        let relations = if on_strings {
+            &string_relations
+        } else {
+            &relations
+        };
         let result = match &rule.check {
             Check::QueryZeroRows { .. } => continue,
             Check::Predicate { .. } if rule.portability == Portability::BatchOnly => {
-                evaluate_binding_predicate(rule, &connection, &registry).map_err(|error| {
+                let (connection, registry) = if on_strings {
+                    let second = strings.context(constraints, constraint_hash, &registry)?;
+                    (second.connection(), second.bindings())
+                } else {
+                    (&connection, &registry)
+                };
+                evaluate_binding_predicate(rule, connection, registry).map_err(|error| {
                     binding_predicate_refusal(
                         constraints,
                         constraint_hash,
@@ -455,12 +543,12 @@ fn evaluate_batch(
                 })?
             }
             Check::Unique { .. } | Check::NotNull { .. } | Check::Predicate { .. } => {
-                portable_row::evaluate_rule(rule, &relations).map_err(|error| {
+                portable_row::evaluate_rule(rule, relations).map_err(|error| {
                     portable_row_refusal(constraints, constraint_hash, rule, &error)
                 })?
             }
             Check::RowCount { .. } | Check::AggregateCompare { .. } | Check::ForeignKey { .. } => {
-                portable_relation::evaluate_rule(rule, &relations).map_err(|error| {
+                portable_relation::evaluate_rule(rule, relations).map_err(|error| {
                     VerifyReport::refusal(
                         ExecutionMode::Batch,
                         constraints.constraint_set_id.clone(),
@@ -476,18 +564,42 @@ fn evaluate_batch(
     }
 
     // Execute query_zero_rows rules against DuckDB.
-    let query_results = execute_query_rules(&connection, &constraints.rules).map_err(|error| {
-        let r = error.to_refusal();
-        VerifyReport::refusal(
-            ExecutionMode::Batch,
-            constraints.constraint_set_id.clone(),
-            constraint_hash,
-            r.code,
-            r.message,
-            error.detail(),
-        )
-    })?;
-    report.results.extend(query_results);
+    for rule in &constraints.rules {
+        if !matches!(rule.check, Check::QueryZeroRows { .. }) {
+            continue;
+        }
+        let one = std::slice::from_ref(rule);
+        let mut results = execute_query_rules(&connection, one).map_err(|error| {
+            let r = error.to_refusal();
+            VerifyReport::refusal(
+                ExecutionMode::Batch,
+                constraints.constraint_set_id.clone(),
+                constraint_hash,
+                r.code,
+                r.message,
+                error.detail(),
+            )
+        })?;
+        // A query may read any loaded table, so wherever a binding has look-alike strings a
+        // PASS also needs the string reading to find nothing (bd-yty).
+        if !lookalikes.is_empty() {
+            for result in &mut results {
+                if result.status != ResultStatus::Pass {
+                    continue;
+                }
+                let second = strings.context(constraints, constraint_hash, &registry)?;
+                // A query written for the typed columns may not run on the strings; it
+                // then has no second answer and the typed one stands.
+                if let Ok(mut found) = execute_query_rules(second.connection(), one)
+                    && let Some(found) = found.pop()
+                    && found.status == ResultStatus::Fail
+                {
+                    *result = found;
+                }
+            }
+        }
+        report.results.extend(results);
+    }
 
     // Apply summary, determine outcome, sort.
     SummaryEngine::apply(&mut report);

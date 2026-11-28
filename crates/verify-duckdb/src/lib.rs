@@ -6,6 +6,7 @@ pub mod fetch;
 pub mod lock_check;
 pub mod query_rules;
 pub mod scalar;
+pub mod string_reading;
 pub mod xlsx;
 
 use duckdb::Connection;
@@ -26,6 +27,7 @@ pub use scalar::{
     DuckValueError, DuckValueErrorKind, WIDE_DECIMAL_LIMIT, duckdb_cell_to_protocol,
     duckdb_type_category, duckdb_type_is_temporal, duckdb_value_to_protocol,
 };
+pub use string_reading::LookalikeColumns;
 
 pub struct BatchContext {
     connection: Connection,
@@ -87,6 +89,70 @@ pub fn prepare_batch_context(
         connection,
         bindings,
     })
+}
+
+/// The same bindings again, on a second connection, with every JSON column that was typed
+/// from what its strings look like loaded as VARCHAR (see [`string_reading`]). `typed` is
+/// the registry of the typed connection, which this leaves untouched: a separate database is
+/// out of reach of every statement run there.
+pub fn prepare_string_context(
+    constraints: &ConstraintSet,
+    inputs: Vec<BatchBindingInput>,
+    limits: BatchBindingLimits,
+    typed: &BindingRegistry,
+) -> Result<BatchContext, BatchBindingError> {
+    let connection = Connection::open_in_memory().map_err(BatchBindingError::open_connection)?;
+    let bindings = bindings::load_registry(&connection, constraints, inputs, limits, Some(typed))?;
+    lock_down(&connection)?;
+
+    Ok(BatchContext {
+        connection,
+        bindings,
+    })
+}
+
+#[cfg(test)]
+mod string_reading_tests {
+    use std::fs;
+
+    use verify_core::{constraint::ConstraintSet, refusal::RefusalCode};
+
+    use super::{
+        BatchBindingInput, BatchBindingLimits, prepare_batch_context, prepare_string_context,
+    };
+
+    /// The report names the typed reading's bytes, so the string reading refuses others.
+    #[test]
+    fn a_file_that_changes_between_the_two_readings_refuses() {
+        let directory = tempfile::tempdir().expect("scratch");
+        let path = directory.path().join("input.jsonl");
+        fs::write(&path, "{\"id\":\"r0\",\"d\":\"2024-01-31\"}\n").expect("jsonl written");
+        let constraints: ConstraintSet = serde_json::from_value(serde_json::json!({
+            "version": "verify.constraint.v1",
+            "constraint_set_id": "tests.string_reading",
+            "bindings": [{ "name": "input", "kind": "relation", "key_fields": ["id"] }],
+            "rules": [],
+        }))
+        .expect("constraints parse");
+        let inputs = vec![BatchBindingInput::new("input", &path)];
+        let limits = BatchBindingLimits::default();
+        let typed = prepare_batch_context(&constraints, inputs.clone(), limits).expect("typed");
+        let column = |context: &super::BatchContext| {
+            let loaded = context.bindings().get("input").expect("input");
+            loaded.column("d").expect("d").data_type.clone()
+        };
+        assert_eq!(column(&typed), "DATE");
+
+        let strings =
+            prepare_string_context(&constraints, inputs.clone(), limits, typed.bindings())
+                .expect("same bytes");
+        assert_eq!(column(&strings), "VARCHAR");
+
+        fs::write(&path, "{\"id\":\"r0\",\"d\":\"2024-02-01\"}\n").expect("jsonl rewritten");
+        let error = prepare_string_context(&constraints, inputs, limits, typed.bindings())
+            .expect_err("changed bytes");
+        assert_eq!(error.refusal_code(), RefusalCode::Io);
+    }
 }
 
 #[cfg(test)]

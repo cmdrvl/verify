@@ -1005,6 +1005,29 @@ Format detection follows the spine-era DuckDB assumptions:
 
 Unknown or unsupported binding formats refuse before rule evaluation.
 
+The JSON and JSONL readers type some strings as dates, times, timestamps or
+UUIDs, so that two different strings can compare equal. Such a column has two
+readings: the typed one, and a string one in which it keeps its text as
+written. Each reading has its own database, so no statement run on one can see
+the other. CSV carries no types and is not covered by this rule.
+
+- A `query_zero_rows` rule passes only if it passes on the typed reading and the
+  string reading finds no violation. A typed refusal or violation stands as it
+  is. A query that cannot run on the string reading has only its typed answer.
+  A query may read any loaded binding, so this applies to every query rule in a
+  run in which any binding has such a column.
+- A `predicate`, `unique` or `foreign_key` rule is decided on the string reading
+  if it uses such a column, uses every such column only in `eq`, `ne`, `in`,
+  `unique` or `foreign_key`, and reads no binding that has one as a key. Two
+  different strings are then unequal and distinct.
+- Every other rule keeps the typed reading, including its refusals. This covers
+  ordering, `min`, `max`, presence tests, key matching, and any rule that mixes
+  one of these with an equality on such a column.
+- The string reading names each column by its object key. Where the reader had to
+  rename a key (keys differing only in case, an empty key) or a row is not an
+  object, a rule that needs the string reading refuses with `E_FORMAT_DETECT`.
+  A file that changes between the two readings refuses with `E_IO`.
+
 ### Rule identity and determinism
 
 Every rule must have:
