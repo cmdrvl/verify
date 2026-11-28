@@ -1,10 +1,10 @@
 {
-  "project": "/Users/zac/Source/cmdrvl/verify",
+  "project": "[workspace]/verify",
   "timestamp": "2026-03-10T00:17:29Z",
   "scanners": [
     {
       "language": "rust",
-      "project": "/Users/zac/Source/cmdrvl/verify",
+      "project": "[workspace]/verify",
       "files": 25,
       "critical": 0,
       "warning": 576,

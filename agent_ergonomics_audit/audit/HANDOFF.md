@@ -19,7 +19,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 for script in agent_ergonomics_audit/audit/regression_tests/*.test.sh; do sh "$script"; done
-bash /Users/zac/.codex/skills/agent-ergonomics-and-intuitiveness-maximization-for-cli-tools/scripts/validate_pass.sh /Users/zac/Source/cmdrvl/verify/agent_ergonomics_audit
+bash [home]/.codex/skills/agent-ergonomics-and-intuitiveness-maximization-for-cli-tools/scripts/validate_pass.sh [workspace]/verify/agent_ergonomics_audit
 ```
 
 ## Next Pass Focus
