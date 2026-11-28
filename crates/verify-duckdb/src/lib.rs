@@ -4,6 +4,7 @@ pub mod binding_predicates;
 pub mod bindings;
 pub mod fetch;
 pub mod lock_check;
+pub mod lossy_csv;
 pub mod query_rules;
 pub mod scalar;
 pub mod string_reading;
@@ -23,6 +24,7 @@ pub use bindings::{
 };
 pub use fetch::{Cell, CellRows, WideDecimal, WideNested, query_cells};
 pub use lock_check::{LockError, verify_locks};
+pub use lossy_csv::lossy_reads;
 pub use query_rules::{QueryRuleError, evaluate_query_rule, execute_query_rules};
 pub use scalar::{
     DuckValueError, DuckValueErrorKind, WIDE_DECIMAL_LIMIT, duckdb_cell_to_protocol,

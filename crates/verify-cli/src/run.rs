@@ -21,7 +21,7 @@ use verify_core::{
 use verify_duckdb::{
     BatchBindingError, BatchBindingInput, BatchBindingLimits, BatchContext, BindingPredicateError,
     BindingRegistry, LookalikeColumns, StringKeys, duckdb_cell_to_protocol,
-    duckdb_type_is_temporal, evaluate_binding_predicate, execute_query_rules,
+    duckdb_type_is_temporal, evaluate_binding_predicate, execute_query_rules, lossy_reads,
     prepare_batch_context, prepare_string_context, query_cells, quote_identifier, verify_locks,
 };
 use verify_engine::{Relation, SummaryEngine, portable_relation, portable_row};
@@ -630,7 +630,46 @@ fn evaluate_batch(
     };
     sort_report(&mut report);
 
+    // TRIAL (bd-qgt): a run does not PASS on a CSV column whose typed values may lose what
+    // the file says. A run that fails or refuses is left as it is.
+    if report.outcome == Outcome::Pass
+        && let Some(refusal) =
+            lossy_csv_refusal(constraints, constraint_hash, &registry, &report.bindings)
+    {
+        return Err(refusal);
+    }
+
     Ok(report)
+}
+
+/// TRIAL (bd-qgt). `E_BAD_EXPR` stands in: a code of its own waits for the operator's approval.
+fn lossy_csv_refusal(
+    constraints: &ConstraintSet,
+    constraint_hash: &str,
+    registry: &BindingRegistry,
+    bindings: &BTreeMap<String, BindingReport>,
+) -> Option<VerifyReport> {
+    let mut columns = Vec::new();
+    for rule in &constraints.rules {
+        for (binding, column) in lossy_reads(rule, &constraints.bindings, registry) {
+            columns.push(json!({ "rule_id": rule.id, "binding": binding, "column": column }));
+        }
+    }
+    if columns.is_empty() {
+        return None;
+    }
+    let mut report = VerifyReport::refusal(
+        ExecutionMode::Batch,
+        constraints.constraint_set_id.clone(),
+        constraint_hash,
+        RefusalCode::BadExpr,
+        "no PASS can be given: a rule depends on a CSV column whose typed values may lose what \
+         the file says"
+            .to_owned(),
+        json!({ "reason": "lossy_csv_column", "columns": columns }),
+    );
+    report.bindings = bindings.clone();
+    Some(report)
 }
 
 fn validate_compiled_constraints(

@@ -125,9 +125,15 @@ pub struct LoadedBinding {
     relation_name: String,
     columns: Vec<BindingColumn>,
     metadata: BindingMetadata,
+    /// TRIAL (bd-qgt): CSV columns whose typed values may lose what the file says.
+    lossy_columns: BTreeSet<String>,
 }
 
 impl LoadedBinding {
+    pub fn lossy_columns(&self) -> &BTreeSet<String> {
+        &self.lossy_columns
+    }
+
     pub fn declared(&self) -> &Binding {
         &self.declared
     }
@@ -219,6 +225,7 @@ impl BindingRegistry {
                     byte_len: 0,
                     row_count,
                 },
+                lossy_columns: BTreeSet::new(),
             };
             bindings.insert(relation_name, loaded);
         }
@@ -606,6 +613,16 @@ fn load_single_binding(
         });
     }
 
+    let lossy_columns = if matches!(format, BindingFormat::Csv | BindingFormat::Xlsx) {
+        let as_text = format!(
+            "read_csv_auto('{}', nullstr='{CSV_NULL_SENTINEL}', all_varchar=true, header=true)",
+            sql_string_literal(load_path)
+        );
+        crate::lossy_csv::lossy_columns(connection, &declared.name, &as_text, &columns)
+    } else {
+        BTreeSet::new()
+    };
+
     let content_hash = file_sha256(&path, &declared.name)?;
     // The report names the bytes of the typed reading, so the second must be of the same.
     if typed.is_some_and(|(typed, _)| typed.metadata.content_hash != content_hash) {
@@ -616,6 +633,7 @@ fn load_single_binding(
         });
     }
     Ok(LoadedBinding {
+        lossy_columns,
         relation_name: declared.name.clone(),
         declared,
         source_path: path.clone(),
