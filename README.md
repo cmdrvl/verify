@@ -454,20 +454,7 @@ The binary describes its own inputs, with no other arguments needed: `verify gro
 - The value matches in exact decimal arithmetic, and a percentage or basis-point figure is claimed as `percent` or `bps` (a plain quantity is not). Otherwise `E_SCALE_MISMATCH`. The claim's `scale` is `units`, `thousands`, `millions`, `billions`, `trillions`, `percent` or `bps`, and any equivalent one matches: `$1.3 billion` passes as 1300 `millions`. The document's `billion`, `billions`, `bn`, `trillion`, `trillions` and `trn` are read as the English short scale, and `tn` only next to a currency.
 - If the claim has a `unit`, the document states that unit on the number itself: otherwise `E_UNIT_NOT_ESTABLISHED`. A currency code or `US$` establishes `USD`; `€`, `£`, `₹` and the currency names next to a number establish theirs. **A bare `$` does not establish `USD`** (or any other dollar): claim `"unit":"$"` for it. `¥` works the same way. A sign with other letters joined to it (`E£`, `CN¥`, `Cdn.$`, `U.S.$`) is not the plain currency and establishes none of these. A spaced prefix (`US $`, `CA $`) establishes no unit by itself, neither a bare `$` nor a code, because the words in front of a `$` may be prose; with a matching code on the same number (`CA $41.2 million CAD`) that code is established. Besides currencies, only `percent`/`%` and `bps` can be established; other units, such as `shares`, do not pass.
 
-#### Behaviour changes from released 0.7.6
-
-Call these out in the release notes. Released 0.7.6 passes each of these claims; they no longer pass:
-
-- **A bare `$` claimed as `USD`.** Claim `"unit":"$"`, or use a document that states `USD` or `US$`.
-- **Any unit besides a currency, `percent` or `bps`,** such as `shares`.
-- **A lone `M`, with or without a currency.** `$8M` claimed as 8 millions passed in 0.7.6 and is now `E_NUMBER_UNBOUND`, because some writers use `M` for thousands. `$8K` is still thousands.
-- **A quote with more than one number,** including a date beside the amount. Quote only the text around the amount.
-- **A number in parentheses.** Its sign is not established.
-- **A number without its own scale word in a document that declares a scale** ("in thousands", "US$'000").
-
-The rules above refuse more than these; this list is the choices most likely to affect claims that look right.
-
-Also for the release notes: `ground` now accepts billions and trillions, and **its scale words assume the English short scale**. `billion` is a thousand million and `trillion` a million millions, in any letter case, including title case (`$1.3 Billion`). A document that uses a long-scale word (listed above) cannot pass a billion or trillion claim. Without such a word the English reading applies whatever the language: **German `1 Billion`, which means a million millions, is read as a thousand million, so a claim of 1 `billions` can pass.**
+Where these rules differ from released 0.7.6 is listed under [Behaviour changes from released 0.7.6](#behaviour-changes-from-released-076).
 
 #### Known limits
 
@@ -489,8 +476,58 @@ Words and meaning:
 - **Text hidden by CSS is still searched.** A quote may run across adjacent table cells or blocks. In a plain-text file, anything shaped like a tag is removed.
 - **Scale words assume the English short scale.** `billion` is read as a thousand million and `trillion` as a million millions, in any letter case (`Billion` too, as English headings write it). In a long-scale language `Billion` means a million millions. Only a document that also uses `milliard` (which covers `Milliarde` and `Milliarden`), `Billionen`, `billones` or `billón` is refused. verify does not detect the language, so a German text whose only such word is `1 Billion` passes a claim of 1 `billions`, a thousand times less than it says.
 - **Scale words are recognised in English and a few other forms only.** Text written without spaces between words, such as Chinese or Japanese, can only be quoted in whole runs.
+- **A second magnitude word is recognised in English only.** `5 thousand millones` passes a claim of 5 `thousands` (`5 thousand millions` does not).
 
 The command reuses `verify.report.v1` and the existing redaction: failing quote and value details are ordinal refs by default and raw only with `--explicit`.
+
+### Behaviour changes from released 0.7.6
+
+Call these out in the release notes.
+
+#### `ground`: claims that no longer pass
+
+Released 0.7.6 passes each of these examples; they no longer pass:
+
+- **A quote that cuts a number or a word,** such as `$41` from `$41.2 million`, or `convertible` from `nonconvertible`.
+- **A quote that cuts a currency marker,** such as `$41.2 million` from `C$41.2 million` or from `US $41.2 million`.
+- **A bare `$` claimed as `USD`.** Claim `"unit":"$"`, or use a document that states `USD` or `US$`.
+- **A unit the document does not state on the number,** such as `shares` for `$41.2 million`. Besides currencies, only `percent` and `bps` can be established.
+- **A lone `M`.** `$8M` claimed as 8 `millions` is now `E_NUMBER_UNBOUND`, because some writers use `M` for thousands. `$8K` is still thousands.
+- **A quote with more than one number,** such as a date beside the amount. Quote only the text around the amount.
+- **A figure in parentheses claimed as positive,** such as `(412)` in a table cell claimed as 412, or `5.0` quoted from inside `(5.0) million` claimed as 5 `units`. Its sign is not established. 0.7.6 already failed some other such claims.
+- **A number without its own scale word in a document that declares a scale,** such as `(in thousands)`.
+- **Two magnitude words read as the first,** such as `5 thousand millions` claimed as 5 `thousands`.
+- **A number before `Milliarde`, `millón`, `milhão`, `milhao` or `thousandth`,** claimed without that magnitude, such as `1 Milliarde` as 1 `units`.
+- **A number before an accented scale word in capitals** (`MILLÓN`, `MILHÃO`, `BILLÓN`, `MILHÕES`), claimed without that magnitude.
+
+The rules for `ground` refuse more than these.
+
+#### `ground`: billions and trillions
+
+`ground` now accepts claims in billions and trillions: 0.7.6 refused the scale `billions` as `E_BAD_AUTHORING`, and failed `$1.3 billion` claimed as 1300 `millions`. Both now pass. `bn` is read the same way, and `tn` only next to a currency. A lone `B` and the claim scale `b` are still not accepted.
+
+**These scale words assume the English short scale.** `billion` is a thousand million and `trillion` a million millions, in any letter case, including title case (`$1.3 Billion`). A document that also uses `milliard`, `Milliarde`, `Milliarden`, `Billionen`, `billones` or `billón` cannot pass a billion claim. Without such a word the English reading applies whatever the language: **German `1 Billion`, which means a million millions, is read as a thousand million, so a claim of 1 `billions` passes.**
+
+#### Input locks, in `run` and `ground`
+
+Every candidate lock member must now agree with its input; see [Input locks](#input-locks---lock). 0.7.6 passed an input that matched any one candidate. Two per-period locks that list the same file name with different hashes, passed together, now refuse even correct files: use one lock over the parent folder. Member paths with a backslash, surrounding spaces or a trailing `/` are no longer rewritten, so `loans.csv` no longer matches them.
+
+#### Keys in rules that compare two bindings
+
+Keys are matched exactly instead of through a floating-point cast. 0.7.6 joined the integer key 9007199254740993 to 9007199254740992; it is now `E_KEY_UNMATCHED`. **A `FLOAT` or `DOUBLE` key of 2^53 or more now matches only another float,** never an integer or decimal key (0.7.6 joined them), because such a float may already be rounded. Smaller keys such as 1.0 and 1 still join.
+
+#### Authoring and the one-step command
+
+- `compile` and the one-step command refuse `.nan` and `.inf` with `E_BAD_AUTHORING`. 0.7.6 compiled them to `null`, and a rule could then pass. An artifact compiled by 0.7.6 still holds the `null`: recompile it from its source.
+- A one-step `--key` that disagrees with the authored `key_fields` is `E_KEY_CONFLICT`. 0.7.6 silently used the `--key`, even when it named a missing column.
+
+#### Large decimals
+
+A `DECIMAL` with more digits or a larger scale than 0.7.6 could convert made it abort with no report. It now answers with a report: for example, a rule reading a Parquet column that holds `9999999999999999999999999999.5` refuses with `E_SQL_ERROR`.
+
+#### Self-description
+
+`ground --schema` (or `--describe`, `--input-schema`) and `compile --input-schema` now print the schemas of what you write, with no other arguments. `compile --schema` now prints the compiled artifact's schema; 0.7.6 printed the report schema there. `--schema` and `--describe` also work before `ground` and `compile`. `verify --schema` is unchanged.
 
 ### Redaction (`--explicit`)
 

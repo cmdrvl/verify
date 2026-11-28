@@ -1,7 +1,7 @@
 //! Grounding CLI coverage using a real SEC ABS-EE XML fixture.
 //!
-//! The document excerpt is copied byte-for-byte from the real filing fixture at
-//! `/private/tmp/claude-501/-Users-zac-Source-cmdrvl/e0a56435-ad98-4f8d-91e6-79be859078a2/scratchpad/xml-fixtures/abs-ee/exh_102.xml`.
+//! The document excerpt is copied byte-for-byte from `exh_102.xml`, the asset data exhibit
+//! of a public ABS-EE filing.
 
 use std::{
     fs,
