@@ -476,7 +476,7 @@ Words and meaning:
 - **Text hidden by CSS is still searched.** A quote may run across adjacent table cells or blocks. In a plain-text file, anything shaped like a tag is removed.
 - **Scale words assume the English short scale.** `billion` is read as a thousand million and `trillion` as a million millions, in any letter case (`Billion` too, as English headings write it). In a long-scale language `Billion` means a million millions. Only a document that also uses `milliard` (which covers `Milliarde` and `Milliarden`), `Billionen`, `billones` or `billón` is refused. verify does not detect the language, so a German text whose only such word is `1 Billion` passes a claim of 1 `billions`, a thousand times less than it says.
 - **Scale words are recognised in English and a few other forms only.** Text written without spaces between words, such as Chinese or Japanese, can only be quoted in whole runs.
-- **A second magnitude word is recognised in English only.** `5 thousand millones` passes a claim of 5 `thousands` (`5 thousand millions` does not).
+- **A second magnitude word is recognised in English only.** `5 thousand millones` passes a claim of 5 `thousands`, as do the same words with `MILLONES`, `milliards` or `Millionen`; 0.7.6 passes these too. The English `5 thousand millions` **now fails** that claim (`E_NUMBER_UNBOUND`), where 0.7.6 passed it. `5 mil millones` fails in both, with `E_SCALE_MISMATCH` on 0.7.6 and `E_NUMBER_UNBOUND` now.
 
 The command reuses `verify.report.v1` and the existing redaction: failing quote and value details are ordinal refs by default and raw only with `--explicit`.
 
@@ -518,6 +518,7 @@ Keys are matched exactly instead of through a floating-point cast. 0.7.6 joined 
 
 #### Authoring and the one-step command
 
+- **A rule file with a repeated key can now be refused, even though it compiled before.** 0.7.6 accepted a dataset name declared twice under `bindings` (in YAML or JSON), an operator written twice in one `expr` test, or `column` written twice in one reference. It silently kept the **last** value, so `{gt: [..., 0], gt: [..., 100]}` compiled as only the `> 100` test. `compile` and the one-step command now refuse these with `E_BAD_AUTHORING`, naming the repeated key with its line and column. **To fix such a file, remove the repeated key**, keeping the value you meant: to keep what 0.7.6 compiled, keep the last one. A repeated key in `compare` or a repeated rule field was already refused by 0.7.6.
 - `compile` and the one-step command refuse `.nan` and `.inf` with `E_BAD_AUTHORING`. 0.7.6 compiled them to `null`, and a rule could then pass. An artifact compiled by 0.7.6 still holds the `null`: recompile it from its source.
 - A one-step `--key` that disagrees with the authored `key_fields` is `E_KEY_CONFLICT`. 0.7.6 silently used the `--key`, even when it named a missing column.
 

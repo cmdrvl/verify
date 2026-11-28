@@ -1,14 +1,52 @@
 # Release notes: draft
 
-Draft for the release after `verify` 0.7.6. No version has been chosen. This file describes `main`; delete it once the text is in the release.
+## Before you upgrade from 0.7.6
 
-**Held for review, not yet described below:** `compile` now refuses some authoring with a repeated key (bd-9nu).
+**Some runs and files that 0.7.6 accepted will now fail or be refused.** Check these:
 
-## Summary
+### Rule files with a repeated key
 
-This release stops `verify` passing a number of things it should not: unsupported `ground` claims, files exchanged between two locks, keys joined to a neighbouring key, and rules that `.nan`, `.inf` or a conflicting `--key` had silently changed. **Some runs that passed with 0.7.6 will now fail or refuse.** It also adds billion and trillion claims to `ground`.
+**A rule file that compiled before can now be refused.** 0.7.6 accepted a dataset name declared twice (in YAML or JSON), an operator written twice in one test, or `column` written twice in one reference, and **silently kept the last value**. For example, `gt 0` followed by `gt 100` in one test compiled as only `gt 100`, so part of what the author wrote was never checked.
 
-## Billions and trillions in `ground`
+`compile` and the one-step command now refuse these files with `E_BAD_AUTHORING`, naming the repeated key with its line and column.
+
+**To fix a file, remove the repeated key** and keep the value you meant. Keeping the last one gives what 0.7.6 compiled; if you meant both conditions in one test, combine them with `and`. (0.7.6 already refused a repeated key in `compare` and a repeated rule field.)
+
+### Locks (`run` and `ground`)
+
+**Every candidate lock member must now agree with its input.** With 0.7.6, two locks that each listed `loans.csv` let December and November files be exchanged and still pass.
+
+- Two per-period locks like that, passed together, now refuse **even correct files**. To lock two periods, make one lock over the folder that holds both, and bind the paths as the lock writes them.
+- Member paths with a backslash, surrounding spaces or a trailing `/` no longer match the plain name.
+
+### `ground` claims
+
+Claims that 0.7.6 passed and that no longer pass include:
+
+- a quote that cuts a number, a word or a currency marker;
+- a unit the document does not state, including a bare `$` claimed as `USD`;
+- a lone `M`;
+- a quote holding two numbers;
+- a figure in parentheses claimed as positive;
+- a number without its own scale word in a document that declares a scale;
+- `5 thousand millions` claimed as 5 thousands;
+- a number before `Milliarde`, `millón`, `milhão`, `milhao` or `thousandth` claimed without that magnitude: `1 Milliarde` passed as 1 `units`;
+- accented scale words in capitals: `5 MILLÓN`, `5 MILHÃO`, `5 BILLÓN` and `5 MILHÕES` passed as 5 `units`.
+
+### Keys in rules that compare two bindings
+
+Keys are matched exactly. 0.7.6 joined key 9007199254740993 to 9007199254740992. **A floating-point key of 2^53 (9007199254740992) or more now matches only another floating-point key**, never an integer or decimal one, because it may already be rounded. Such runs are now `E_KEY_UNMATCHED`.
+
+### `.nan`, `.inf` and `--key`
+
+- `.nan` and `.inf` in a rule file are refused. 0.7.6 turned them into `null`, so a rule could pass rows it should have failed. Recompile any artifact that 0.7.6 compiled from such a file.
+- A one-step `--key` that disagrees with the authored `key_fields` is now `E_KEY_CONFLICT`.
+
+### `compile --schema`
+
+It now prints the compiled artifact's schema. 0.7.6 printed the report schema there.
+
+## New: billions and trillions in `ground`
 
 Claims can be made in billions and trillions, and matched across scales: `$1.3 billion` passes as 1.3 `billions` or 1300 `millions`.
 
@@ -18,35 +56,18 @@ Claims can be made in billions and trillions, and matched across scales: `$1.3 b
 
 A lone `B` is not accepted, and `tn` counts as trillions only next to a currency.
 
-## Scale words that no longer slip through
-
-- A number before `Milliarde`, `millón`, `milhão`, `milhao` or `thousandth` could pass as a plain number: `1 Milliarde` passed a claim of 1 `units`. It no longer does.
-- The same was true of accented scale words in capitals: `5 MILLÓN`, `5 MILHÃO`, `5 BILLÓN` and `5 MILHÕES` passed as 5 `units`. They no longer do.
-
-## What may now fail or refuse
-
-`ground` claims that 0.7.6 passed and that no longer pass include: a quote that cuts a number, a word or a currency marker; a unit the document does not state, including a bare `$` claimed as `USD`; a lone `M`; a quote holding two numbers; a figure in parentheses claimed as positive; a number without its own scale word in a document that declares a scale; and `5 thousand millions` claimed as 5 thousands.
-
-**Locks (`run` and `ground`).** Every candidate lock member must agree with its input. With 0.7.6, two locks that each listed `loans.csv` let December and November files be exchanged and still pass. Two per-period locks like that, passed together, now refuse **even correct files**. To lock two periods, make one lock over the folder that holds both and bind the paths as the lock writes them. Member paths with a backslash, surrounding spaces or a trailing `/` no longer match the plain name.
-
-**Keys in rules that compare two bindings** are matched exactly. 0.7.6 joined key 9007199254740993 to 9007199254740992. A floating-point key of 2^53 (9007199254740992) or more now matches only another floating-point key, never an integer or decimal one, because it may already be rounded. Such runs are now `E_KEY_UNMATCHED`.
-
-**Authoring.** `.nan` and `.inf` are refused. 0.7.6 turned them into `null`, so a rule could pass rows it should have failed. Recompile artifacts that 0.7.6 compiled from such sources.
-
-**One-step `--key`** that disagrees with the authored `key_fields` is now `E_KEY_CONFLICT`.
-
 ## Other fixes
 
 - Very large or very fine `DECIMAL` values no longer make `verify` abort without a report.
-- `ground --schema` and `compile --input-schema` describe the files you write. `compile --schema` now prints the compiled artifact's schema instead of the report schema. `--schema` and `--describe` work before or after `ground` and `compile`.
+- `ground --schema` and `compile --input-schema` describe the files you write. `--schema` and `--describe` work before or after `ground` and `compile`.
 
 ## Known limit
 
-A second magnitude word is recognised in English only. `5 thousand millones` passes a claim of 5 `thousands`.
+**A second magnitude word is recognised in English only.** `5 thousand millones` passes a claim of 5 `thousands`, as do the same words with `MILLONES`, `milliards` or `Millionen`; 0.7.6 passes these too. The English `5 thousand millions` **now fails** that claim, where 0.7.6 passed it. `5 mil millones` fails in both, now with a different error code (`E_NUMBER_UNBOUND` instead of `E_SCALE_MISMATCH`).
 
 ## Known issues
 
-Each of these was reproduced on this release's code with made-up data. **Wrong results come first.**
+These are still open. **Wrong results come first.**
 
 Wrong PASS or wrong verdict:
 
@@ -55,8 +76,8 @@ Wrong PASS or wrong verdict:
 - **`sum` depends on row order and rounds.** The rows 1e16, 1, -1e16 give a different verdict from 1e16, -1e16, 1. A sum of 0.1 and 0.2 counts as greater than 0.3, and 100.10 + 200.20 + 300.30 does not equal 600.6.
 - **Large numbers and decimals are rounded.** 9007199254740993 equals 9007199254740992, and so does the sum of 9007199254740992 and 1. A `foreign_key` on the decimal 12345678901234567.88 resolves to 12345678901234567.89. The other way round, `unique` reports those two decimals as duplicates.
 - **`foreign_key` compares numbers by how they are written.** 1.0 does not resolve to 1, 2 does not resolve to 2.0, and -0.0 does not resolve to 0.0.
-- **`--key` is not checked** when the authoring declares no `key_fields`: a one-step run with `--key` naming a missing column, or with an empty `--key=`, passes.
-- **Authoring drops fields silently.** A `not_null` rule that also declares `compare`, `query` or `expr` compiles without them and without an error.
+- **`--key` is not checked** when the rule file declares no `key_fields`: a one-step run with `--key` naming a missing column, or with an empty `--key=`, passes.
+- **Rule files drop fields silently.** A `not_null` rule that also declares `compare`, `query` or `expr` compiles without them and without an error.
 
 Privacy:
 
@@ -74,3 +95,11 @@ Refused or reported late, though valid or detectable:
 - A query using `IS DISTINCT FROM 'text'` is refused as if it read a file. Putting the text in parentheses is the known way round it.
 - `verify validate` answers valid for aggregate comparisons such as `{"ne": "x"}`, `{"ne": null}`, a negative tolerance, a tolerance on `gt`, or an empty comparison.
 - `verify run` reports a `sum` over a text column as `E_BAD_CONSTRAINTS`.
+
+## How this was checked
+
+Behaviour changes and known issues were run with made-up data on release 0.7.6 and on a debug build of this code, on macOS x86_64. A release build and other platforms were not checked, and the known issues use the smallest example of each, not every variant.
+
+---
+
+*Draft note, remove before publishing: no version has been chosen. Delete this file once the text is in the release.*
