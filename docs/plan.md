@@ -1035,6 +1035,10 @@ that tests such a JSON column for equality with a date or time column of one of
 those formats keeps the typed reading as a whole, with the verdicts and refusals
 that reading gives, whatever else the rule compares.
 
+CSV carries no types, so cells are compared as the typed values the reader makes
+of them, not as text. Two spellings of one typed value are equal: `1.50` and
+`1.5`, `TRUE` and `true`, `2024-1-5` and `2024-01-05`.
+
 ### Rule identity and determinism
 
 Every rule must have:
