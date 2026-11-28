@@ -413,6 +413,10 @@ FAIL INPUT_LOAN_ID_PRESENT binding=input key.loan_id=LN-42 field=loan_id value=n
 
 When a failing rule has many localized rows, `--sample-affected <N>` limits the human output to the first `N` affected entries per failing rule and adds a preview note when additional entries were omitted. JSON output is unchanged.
 
+### Known issue: CSV date columns that load as text
+
+**A false date rule can `PASS`.** A CSV column with one impossible date (`01/15/2025` and `02/30/2024`) loads as text, and so does a column of timestamps without seconds (`01/15/2025 10:00` and `03/01/2024 11:00`). Its values are then compared as text, where `01/15/2025` comes before `12/31/2024`. A `query_zero_rows` rule listing the rows after `'12/31/2024'` (for the timestamps, `'12/31/2024 23:59'`) finds none and passes, although one row is in 2025. Released 0.7.6 does the same. Only `query_zero_rows` rules were run for this.
+
 ### Excel inputs (`.xlsx`, `.xlsm`, `.xls`)
 
 `--bind tape=report.xlsx#loans` binds one worksheet, by name or 0-based index (digits select an index unless a sheet has that exact name). The worksheet is read by the shared [`cmdrvl-tabular`](https://github.com/cmdrvl/tabular) reader and loaded exactly like a CSV of the same data, so identical rules give identical results over CSV, Parquet and XLSX (golden tests in `tests/xlsx_bindings.rs`). A workbook with more than one sheet and no `#Sheet` refuses with `E_FORMAT_DETECT` (the detail names `E_AMBIGUOUS_SHEET` and lists the sheet names); an unknown sheet refuses the same way (`E_SHEET_NOT_FOUND`). Cells are rendered as canonical text (numbers `2000.0` and `2000` both become `2000`; date cells render as `YYYY-MM-DD` or a datetime); duration cells, error cells and some out-of-range values refuse. The exact rules are in the tabular README. The sheet selector works with `--bind` only: the `verify DATASET --rules` shortcut can open a one-sheet workbook but cannot select a sheet. Locks hash the `.xlsx` file bytes, not the worksheet. Not covered: the temporal and decimal behaviour of the tabular v1 reader beyond what its own tests prove, and workbooks whose values depend on volatile formulas.
