@@ -6,6 +6,7 @@ use std::fs;
 
 use serde_json::Value;
 use verify_core::constraint::{Check, ConstraintSet, Portability};
+use verify_core::refusal::RefusalCode;
 use verify_core::report::VerifyReport;
 use verify_core::validation::validate_constraint_predicates;
 
@@ -218,6 +219,58 @@ fn report_schema_lists_binding_key_refusal_codes() {
     for code in ["E_KEY_INVALID", "E_KEY_AMBIGUOUS", "E_KEY_UNMATCHED"] {
         assert!(codes.iter().any(|candidate| candidate == code));
     }
+}
+
+/// The report schema and operator.json each list every refusal code: the two lists must
+/// agree, each code must be one the library knows, and docs/plan.md must describe the
+/// unreliable-column refusal (bd-qgt) in both tables and with its detail.
+#[test]
+fn every_refusal_list_has_the_unreliable_column_code() {
+    let json = |relative: &str| -> Value {
+        let bytes = fs::read(fixture(relative)).expect("contract file should exist");
+        serde_json::from_slice(&bytes).expect("contract file should be valid JSON")
+    };
+    let schema = json("schemas/verify.report.v1.schema.json");
+    let in_schema: Vec<&str> = schema["$defs"]["refusal_code"]["enum"]
+        .as_array()
+        .expect("refusal codes should be an array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let operator = json("operator.json");
+    let entries = operator["refusals"].as_array().expect("operator refusals");
+    let in_operator: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry["code"].as_str())
+        .collect();
+    assert_eq!(in_schema, in_operator, "schema and operator.json");
+    for code in &in_schema {
+        let known = serde_json::from_value::<RefusalCode>(Value::from(*code));
+        assert!(known.is_ok(), "{code} is not a refusal code of the library");
+    }
+
+    let code = "E_UNRELIABLE_COLUMN";
+    assert!(in_schema.contains(&code), "{code} is not listed");
+    let entry = entries
+        .iter()
+        .find(|entry| entry["code"] == code)
+        .expect("operator entry");
+    for field in ["message", "action"] {
+        assert!(
+            entry[field].as_str().is_some_and(|text| !text.is_empty()),
+            "{field}"
+        );
+    }
+    let plan = fs::read_to_string(fixture("docs/plan.md")).expect("plan should exist");
+    for row in [
+        "| `VerifyError::UnreliableColumn` | `E_UNRELIABLE_COLUMN` |",
+        "| `E_UNRELIABLE_COLUMN` |",
+        "\nE_UNRELIABLE_COLUMN:\n",
+    ] {
+        assert!(plan.contains(row), "docs/plan.md lacks {row:?}");
+    }
+    let readme = fs::read_to_string(fixture("README.md")).expect("readme should exist");
+    assert!(readme.contains(code), "README.md does not mention {code}");
 }
 
 // ---------------------------------------------------------------------------

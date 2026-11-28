@@ -45,6 +45,8 @@ pub enum RefusalCode {
     TooLarge,
     #[serde(rename = "E_REDACTION_KEY")]
     RedactionKey,
+    #[serde(rename = "E_UNRELIABLE_COLUMN")]
+    UnreliableColumn,
 }
 
 impl RefusalCode {
@@ -74,6 +76,10 @@ impl RefusalCode {
             Self::TooLarge => "Increase the limit or split the input.",
             Self::RedactionKey => {
                 "Set VERIFY_REDACTION_KEY to at least 16 bytes, or unset it to use ordinal refs."
+            }
+            Self::UnreliableColumn => {
+                "Rewrite each named column as the message says how, or drop a column no rule \
+                 needs."
             }
         }
     }

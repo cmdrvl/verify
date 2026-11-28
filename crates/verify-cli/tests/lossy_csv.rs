@@ -1,5 +1,5 @@
-//! TRIAL for bd-qgt, not merged: a PASS that depends on a CSV column whose typed values may
-//! lose what the file says becomes a refusal. FAILs and refusals are never changed.
+//! bd-qgt: a PASS that depends on a CSV column whose typed values cannot be relied on becomes
+//! an `E_UNRELIABLE_COLUMN` refusal. FAILs and other refusals are never changed.
 
 use std::{fs, process::Command};
 
@@ -10,6 +10,10 @@ use tempfile::tempdir;
 type Tables<'a> = &'a [(&'a str, &'a str)];
 
 fn report(tables: Tables<'_>, rules: &[(&str, Value)]) -> Value {
+    report_shown(tables, rules, &["--explicit"])
+}
+
+fn report_shown(tables: Tables<'_>, rules: &[(&str, Value)], shown: &[&str]) -> Value {
     let directory = tempdir().expect("scratch");
     let bindings: Vec<Value> = tables
         .iter()
@@ -37,7 +41,8 @@ fn report(tables: Tables<'_>, rules: &[(&str, Value)]) -> Value {
             .arg(format!("{name}={}", path.display()));
     }
     let output = command
-        .args(["--json", "--explicit", "--no-witness"])
+        .args(["--json", "--no-witness"])
+        .args(shown)
         .output()
         .expect("verify runs");
     let report = serde_json::from_slice::<Value>(&output.stdout);
@@ -51,9 +56,6 @@ fn report(tables: Tables<'_>, rules: &[(&str, Value)]) -> Value {
 
 fn essence(report: &Value) -> String {
     match report["refusal"]["code"].as_str() {
-        Some(code) if report["refusal"]["detail"]["reason"] == "lossy_csv_column" => {
-            format!("{code} lossy")
-        }
         Some(code) => code.to_owned(),
         None => report["outcome"].as_str().expect("outcome").to_owned(),
     }
@@ -87,7 +89,7 @@ fn assert_all(cases: Vec<(&str, String, &str)>) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-const REFUSED: &str = "E_BAD_EXPR lossy";
+const REFUSED: &str = "E_UNRELIABLE_COLUMN";
 
 /// The released wrong PASSes of the bead's assessment.
 #[test]
@@ -405,6 +407,163 @@ fn failures_and_refusals_are_never_changed() {
             "FAIL",
         ),
     ]);
+}
+
+/// A query over the whole of one file, which names no column.
+fn any_query() -> Value {
+    query(&["input"], "SELECT 1 AS key__id FROM input WHERE false")
+}
+
+/// For each reason: the code in the detail, and words the message must use to say why and
+/// what to do.
+#[test]
+fn the_refusal_names_the_column_why_and_what_to_do() {
+    let cases: [(&str, &[&str], &str, &str, &str); 5] = [
+        (
+            "two possible days",
+            &["01/02/2024"],
+            "ambiguous_date",
+            "can be read as more than one day",
+            "write dates as YYYY-MM-DD",
+        ),
+        (
+            "no order",
+            &["01/13/2024", "infinity"],
+            "unreadable_date",
+            "no one order of day, month and year reads",
+            "write every date as YYYY-MM-DD",
+        ),
+        (
+            "not finite",
+            &["1.5", "NaN"],
+            "non_finite_number",
+            "holds NaN or Infinity",
+            "put numbers there or remove those rows",
+        ),
+        (
+            "too many digits",
+            &["12345678901234567890"],
+            "inexact_number",
+            "more digits than can be kept exactly",
+            "at most 15 significant digits; make a long identifier text",
+        ),
+        (
+            "too fine a time",
+            &["10:00:00.1234567"],
+            "fine_time",
+            "finer than a microsecond",
+            "at most six digits after the seconds",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, values, reason, why, fix) in cases {
+        let text = column(values);
+        let tables: Tables<'_> = &[("input", text.as_str())];
+        let rules = [("batch_only", any_query())];
+        let refused = report(tables, &rules);
+        let message = refused["refusal"]["message"].as_str().unwrap_or_default();
+        for words in ["input.d", why, fix] {
+            if !message.contains(words) {
+                wrong.push(format!("{name}: message lacks {words:?}: {message:?}"));
+            }
+        }
+        let listed = &refused["refusal"]["detail"]["columns"];
+        let expected =
+            json!([{ "rule_id": "R0", "binding": "input", "column": "d", "reason": reason }]);
+        if *listed != expected {
+            wrong.push(format!("{name}: detail {listed}"));
+        }
+        let step = refused["refusal"]["next_step"].as_str().unwrap_or_default();
+        if !step.contains("the message says how") {
+            wrong.push(format!("{name}: next_step {step:?}"));
+        }
+        // The default output withholds cell values; none of this is one.
+        let redacted = report_shown(tables, &rules, &[]);
+        if redacted["refusal"] != refused["refusal"] {
+            wrong.push(format!("{name}: redacted {}", redacted["refusal"]));
+        }
+        let shown = redacted.to_string();
+        // "NaN" and "infinity" are the message's own words.
+        let own_words = ["NaN", "infinity"];
+        if values
+            .iter()
+            .any(|value| !own_words.contains(value) && shown.contains(value))
+        {
+            wrong.push(format!("{name}: a cell value is in the redacted report"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every column is named once, with its own reason, however many rules read it.
+#[test]
+fn the_message_names_every_column_once() {
+    let text = "id,d,n\nr0,01/02/2024,12345678901234567890\n";
+    let rules = [("batch_only", any_query()), ("batch_only", any_query())];
+    let refused = report(&[("input", text)], &rules);
+    let message = refused["refusal"]["message"].as_str().unwrap_or_default();
+    assert_eq!(message.matches("input.d").count(), 1, "{message}");
+    assert_eq!(message.matches("input.n").count(), 1, "{message}");
+    assert_eq!(
+        refused["refusal"]["detail"]["columns"]
+            .as_array()
+            .map(Vec::len),
+        Some(4),
+        "each rule's reading is listed: {refused}"
+    );
+}
+
+/// What the messages tell a user to do lets the PASS stand. Quoting a number and leaving a
+/// cell empty are not among them: the first changes nothing, the second turns the whole
+/// column into text.
+#[test]
+fn what_the_message_says_to_do_works() {
+    let typed = |values: &[&str], kind: &str| {
+        let text = column(values);
+        verdict(
+            &[("input", text.as_str())],
+            "batch_only",
+            query(
+                &["input"],
+                &format!("SELECT id AS key__id FROM input WHERE typeof(d) <> '{kind}'"),
+            ),
+        )
+    };
+    assert_all(vec![
+        ("ISO dates", typed(&["2024-01-02"], "DATE"), "PASS"),
+        ("no NaN row", typed(&["1.5", "2.5"], "DOUBLE"), "PASS"),
+        (
+            "15 significant digits",
+            typed(&["0.0512345678901235"], "DOUBLE"),
+            "PASS",
+        ),
+        (
+            "an identifier as text",
+            typed(&["ID-12345678901234567890"], "VARCHAR"),
+            "PASS",
+        ),
+        (
+            "six time digits",
+            typed(&["10:00:00.123456"], "TIME"),
+            "PASS",
+        ),
+    ]);
+}
+
+/// Without a header row the file's text cannot be lined up with the typed reading, so no
+/// number or date column of it is trusted; the header the message asks for is enough.
+#[test]
+fn a_file_without_a_header_row_is_not_checked_and_refuses() {
+    let rows = "1,2.5,01/15/2024\n2,3.5,01/16/2024\n";
+    let headed = format!("id,a,b\n{rows}");
+    let judge = |text: &str| report(&[("input", text)], &[("batch_only", any_query())]);
+    let without = judge(rows);
+    assert_eq!(without["refusal"]["code"], REFUSED, "{without}");
+    assert_eq!(
+        without["refusal"]["detail"]["columns"][0]["reason"], "unchecked_column",
+        "{without}"
+    );
+    assert_eq!(essence(&judge(&headed)), "PASS");
 }
 
 /// Other spellings of one typed value stay equal in CSV (operator answer, question 2).

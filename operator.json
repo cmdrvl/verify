@@ -472,6 +472,11 @@
       "code": "E_REDACTION_KEY",
       "message": "VERIFY_REDACTION_KEY is set but empty or shorter than 16 bytes",
       "action": "set_key_of_at_least_16_bytes_or_unset"
+    },
+    {
+      "code": "E_UNRELIABLE_COLUMN",
+      "message": "A PASS would depend on a CSV or Excel column whose typed values cannot be relied on; the refusal message names each column, why, and how to fix it",
+      "action": "rewrite_named_columns_or_drop_unneeded_ones"
     }
   ],
 

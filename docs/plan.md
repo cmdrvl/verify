@@ -1039,6 +1039,42 @@ CSV carries no types, so cells are compared as the typed values the reader makes
 of them, not as text. Two spellings of one typed value are equal: `1.50` and
 `1.5`, `TRUE` and `true`, `2024-1-5` and `2024-01-05`.
 
+#### CSV columns that cannot be relied on
+
+Some typed values lose what a CSV or workbook cell says. A column is unreliable
+if the typed reading made it:
+
+- a floating-point number and some cell is `NaN`, infinite, or written with a
+  value the number does not print back;
+- a time or timestamp and some cell has more than six digits after the seconds;
+- a date or timestamp whose date part cannot be read in only one way.
+
+A date column is judged from its own values, one file at a time. A column whose
+values all start with a four-digit year can be read in one way. Otherwise every
+value must be three groups of digits with one repeated separator (`/`, `-` or
+`.`), and the candidate orders are month-day-year and day-month-year, plus
+year-month-day where the year has two digits (00-68 are 20xx, 69-99 are 19xx). An
+order survives if every value is a calendar date in it. The column is unreliable
+if no order survives (which covers `infinity`, `epoch` and mixed shapes), if two
+surviving orders give some value two different days, or if the day they give is
+not the day the typed reading holds. Nothing carries from one column or file to
+another.
+
+A run that would PASS refuses with `E_UNRELIABLE_COLUMN` if a PASS would depend
+on such a column. A `predicate` or portable rule depends on the columns it names
+and the key fields of the bindings it reads; `row_count` depends on none. A
+`query_zero_rows` rule depends on every loaded column, because SQL can read any
+loaded table. A FAIL or any other refusal is left as it is, and no value is read
+differently. A run that fails keeps its report, including a passing result for a
+rule that reads such a column.
+
+Known limits: a column that mixes two orders, with a value only one of them
+reads, is read wholly in that order and passes; a two-digit year is placed in a
+century by the rule above, whatever was meant; and two files that force
+different orders each pass, although one text then means two days. Where one
+file needs two date formats, the reader leaves a column as text, and this
+refusal does not apply to text columns: a rule orders them as text.
+
 ### Rule identity and determinism
 
 Every rule must have:
@@ -1591,6 +1627,7 @@ refusal codes:
 | `VerifyError::InputNotLocked` | `E_INPUT_NOT_LOCKED` | Bound input missing from provided locks |
 | `VerifyError::InputDrift` | `E_INPUT_DRIFT` | Bound input hash differs from lock member |
 | `VerifyError::TooLarge` | `E_TOO_LARGE` | Bound input exceeds `--max-rows` or `--max-bytes` |
+| `VerifyError::UnreliableColumn` | `E_UNRELIABLE_COLUMN` | A PASS would depend on a CSV or workbook column whose typed values cannot be relied on |
 
 ### Refusal table
 
@@ -1614,6 +1651,7 @@ refusal codes:
 | `E_INPUT_NOT_LOCKED` | Bound input not present in any provided lockfile | Lock the input or provide the correct lock |
 | `E_INPUT_DRIFT` | Bound input hash differs from the lock member | Use the locked artifact or regenerate the lock intentionally |
 | `E_TOO_LARGE` | A bound input exceeds the configured size limit | Increase the limit or split the input |
+| `E_UNRELIABLE_COLUMN` | A run that would PASS depends on an unreliable CSV or workbook column | Rewrite each named column as the message says how, or drop a column no rule needs |
 
 ### Refusal JSON envelope
 
@@ -1743,6 +1781,18 @@ E_TOO_LARGE:
     "limit_kind": "max_rows | max_bytes",
     "limit": 1000000,
     "observed": 1250344
+  }
+
+E_UNRELIABLE_COLUMN:
+  {
+    "columns": [
+      {
+        "rule_id": "MATURITY_AFTER_ORIGINATION",
+        "binding": "input",
+        "column": "maturity_date",
+        "reason": "ambiguous_date | unreadable_date | non_finite_number | inexact_number | fine_time | unchecked_column"
+      }
+    ]
   }
 ```
 

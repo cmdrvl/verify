@@ -630,11 +630,11 @@ fn evaluate_batch(
     };
     sort_report(&mut report);
 
-    // TRIAL (bd-qgt): a run does not PASS on a CSV column whose typed values may lose what
-    // the file says. A run that fails or refuses is left as it is.
+    // A run does not PASS on a CSV column whose typed values cannot be relied on (bd-qgt).
+    // A run that fails or refuses is left as it is.
     if report.outcome == Outcome::Pass
         && let Some(refusal) =
-            lossy_csv_refusal(constraints, constraint_hash, &registry, &report.bindings)
+            unreliable_column_refusal(constraints, constraint_hash, &registry, &report.bindings)
     {
         return Err(refusal);
     }
@@ -642,31 +642,56 @@ fn evaluate_batch(
     Ok(report)
 }
 
-/// TRIAL (bd-qgt). `E_BAD_EXPR` stands in: a code of its own waits for the operator's approval.
-fn lossy_csv_refusal(
+/// The detail lists each rule's reading of such a column. The message names each column
+/// once, says why and says what to do; it holds no cell value, so redaction keeps it.
+fn unreliable_column_refusal(
     constraints: &ConstraintSet,
     constraint_hash: &str,
     registry: &BindingRegistry,
     bindings: &BTreeMap<String, BindingReport>,
 ) -> Option<VerifyReport> {
-    let mut columns = Vec::new();
+    let mut listed = Vec::new();
+    let mut named = BTreeMap::new();
     for rule in &constraints.rules {
         for (binding, column) in lossy_reads(rule, &constraints.bindings, registry) {
-            columns.push(json!({ "rule_id": rule.id, "binding": binding, "column": column }));
+            let doubt = *registry.get(&binding)?.lossy_columns().get(&column)?;
+            listed.push(
+                json!({ "rule_id": rule.id, "binding": binding, "column": column,
+                "reason": doubt.reason() }),
+            );
+            named.insert((binding, column), doubt);
         }
     }
-    if columns.is_empty() {
+    if named.is_empty() {
         return None;
     }
+    let columns = named
+        .iter()
+        .map(|((binding, column), doubt)| {
+            format!(
+                "column {binding}.{column} {} (to fix: {})",
+                doubt.why(),
+                doubt.fix()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let queries = constraints
+        .rules
+        .iter()
+        .any(|rule| matches!(rule.check, Check::QueryZeroRows { .. }));
+    let scope = if queries {
+        ". A query rule can read any loaded column, so each of these counts"
+    } else {
+        ""
+    };
     let mut report = VerifyReport::refusal(
         ExecutionMode::Batch,
         constraints.constraint_set_id.clone(),
         constraint_hash,
-        RefusalCode::BadExpr,
-        "no PASS can be given: a rule depends on a CSV column whose typed values may lose what \
-         the file says"
-            .to_owned(),
-        json!({ "reason": "lossy_csv_column", "columns": columns }),
+        RefusalCode::UnreliableColumn,
+        format!("verify cannot give a PASS here: {columns}{scope}"),
+        json!({ "columns": listed }),
     );
     report.bindings = bindings.clone();
     Some(report)

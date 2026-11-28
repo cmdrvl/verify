@@ -1,4 +1,4 @@
-//! TRIAL for bd-qgt, not merged.
+//! CSV columns whose typed values cannot be relied on (bd-qgt).
 //!
 //! DuckDB types each CSV column from its contents, and some typed values lose what the file
 //! says: a number a double cannot hold, a date column that can be read two ways or in no
@@ -11,7 +11,7 @@
 //! loaded column, because SQL can read any loaded table. Nothing else changes: FAILs and
 //! refusals stand, and no value is read differently.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use duckdb::Connection;
 use verify_core::constraint::{
@@ -19,23 +19,85 @@ use verify_core::constraint::{
     PredicateOperand, Rule,
 };
 
-use crate::{BindingColumn, BindingRegistry, date_order::DateColumn, quote_identifier};
+use crate::{
+    BindingColumn, BindingRegistry,
+    date_order::{DateColumn, DateProblem},
+    quote_identifier,
+};
+
+/// Why a column's typed values cannot be relied on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnDoubt {
+    AmbiguousDate,
+    UnreadableDate,
+    NonFiniteNumber,
+    InexactNumber,
+    FineTime,
+    /// The text of the file could not be lined up with the typed reading.
+    Unchecked,
+}
+
+impl ColumnDoubt {
+    /// The `reason` in the refusal detail.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::AmbiguousDate => "ambiguous_date",
+            Self::UnreadableDate => "unreadable_date",
+            Self::NonFiniteNumber => "non_finite_number",
+            Self::InexactNumber => "inexact_number",
+            Self::FineTime => "fine_time",
+            Self::Unchecked => "unchecked_column",
+        }
+    }
+
+    /// Why, in words that follow the column's name. No cell value appears.
+    pub const fn why(self) -> &'static str {
+        match self {
+            Self::AmbiguousDate => "has dates that can be read as more than one day",
+            Self::UnreadableDate => {
+                "has dates that no one order of day, month and year reads, such as infinity, \
+                 epoch or a mix of shapes"
+            }
+            Self::NonFiniteNumber => "holds NaN or Infinity, or a number too large to keep",
+            Self::InexactNumber => "holds a number with more digits than can be kept exactly",
+            Self::FineTime => "holds a time finer than a microsecond",
+            Self::Unchecked => "could not be checked against the file's text",
+        }
+    }
+
+    /// What the user can do. Each is a change that keeps the column the same kind of data:
+    /// quoting a number changes nothing, and an empty cell turns a column into text.
+    pub const fn fix(self) -> &'static str {
+        match self {
+            Self::AmbiguousDate => "write dates as YYYY-MM-DD",
+            Self::UnreadableDate => "write every date as YYYY-MM-DD",
+            Self::NonFiniteNumber => "put numbers there or remove those rows",
+            Self::InexactNumber => {
+                "write at most 15 significant digits; make a long identifier text, for example \
+                 with a letter prefix, or supply it as a JSON string"
+            }
+            Self::FineTime => "keep at most six digits after the seconds",
+            Self::Unchecked => "give the file one header row that names every column",
+        }
+    }
+}
 
 /// The columns of a freshly loaded CSV relation whose typed values may lose what the file
-/// says. `reader` is the `read_csv_auto(...)` call that reads the same file with every column
-/// as text. Where the two readings cannot be lined up, every candidate column is returned.
+/// says, and why. `reader` is the `read_csv_auto(...)` call that reads the same file with
+/// every column as text. Where the two readings cannot be lined up, every candidate column
+/// is returned.
 pub(crate) fn lossy_columns(
     connection: &Connection,
     relation_name: &str,
     reader: &str,
     columns: &[BindingColumn],
-) -> BTreeSet<String> {
+) -> BTreeMap<String, ColumnDoubt> {
     let candidates: Vec<&BindingColumn> = columns
         .iter()
         .filter(|column| may_lose(&column.data_type))
         .collect();
     if candidates.is_empty() {
-        return BTreeSet::new();
+        return BTreeMap::new();
     }
     compare_readings(connection, relation_name, reader, columns, &candidates)
         .ok()
@@ -43,7 +105,7 @@ pub(crate) fn lossy_columns(
         .unwrap_or_else(|| {
             candidates
                 .iter()
-                .map(|column| column.name.clone())
+                .map(|column| (column.name.clone(), ColumnDoubt::Unchecked))
                 .collect()
         })
 }
@@ -61,7 +123,7 @@ fn compare_readings(
     reader: &str,
     columns: &[BindingColumn],
     candidates: &[&BindingColumn],
-) -> duckdb::Result<Option<BTreeSet<String>>> {
+) -> duckdb::Result<Option<BTreeMap<String, ColumnDoubt>>> {
     let mut describe = connection.prepare(&format!("DESCRIBE SELECT * FROM {reader}"))?;
     let names = describe
         .query_map([], |row| row.get::<_, String>(0))?
@@ -91,7 +153,7 @@ fn compare_readings(
          POSITIONAL JOIN {relation} AS typed"
     ))?;
     let mut rows = statement.query([])?;
-    let mut lossy = BTreeSet::new();
+    let mut lossy = BTreeMap::new();
     // A date's order is a matter for the whole column, so it is judged after the last row.
     let mut dates = vec![DateColumn::default(); candidates.len()];
     while let Some(row) = rows.next()? {
@@ -102,19 +164,23 @@ fn compare_readings(
                 if has_a_date(&column.data_type) {
                     dates[position].see(&written, &typed);
                 }
-                if loses(&column.data_type, &written, &typed) {
-                    lossy.insert(column.name.clone());
+                if let Some(doubt) = loses(&column.data_type, &written, &typed) {
+                    let kept = lossy.entry(column.name.clone()).or_insert(doubt);
+                    // Whatever else a column holds, a value with no number says most.
+                    if doubt == ColumnDoubt::NonFiniteNumber {
+                        *kept = doubt;
+                    }
                 }
             }
         }
     }
-    lossy.extend(
-        candidates
-            .iter()
-            .zip(&dates)
-            .filter(|(_, dates)| dates.is_ambiguous())
-            .map(|(column, _)| column.name.clone()),
-    );
+    lossy.extend(candidates.iter().zip(&dates).filter_map(|(column, dates)| {
+        let doubt = match dates.problem()? {
+            DateProblem::Ambiguous => ColumnDoubt::AmbiguousDate,
+            DateProblem::Unreadable => ColumnDoubt::UnreadableDate,
+        };
+        Some((column.name.clone(), doubt))
+    }));
     Ok(Some(lossy))
 }
 
@@ -122,12 +188,14 @@ fn has_a_date(data_type: &str) -> bool {
     data_type.starts_with("DATE") || data_type.starts_with("TIMESTAMP")
 }
 
-fn loses(data_type: &str, written: &str, typed: &str) -> bool {
+fn loses(data_type: &str, written: &str, typed: &str) -> Option<ColumnDoubt> {
     if data_type == "DOUBLE" || data_type == "FLOAT" {
         // Non-finite, or a decimal text whose value the double does not print back.
         return match (decimal(written), decimal(typed)) {
-            (Some(written), Some(held)) => written != held,
-            _ => true,
+            (Some(written), Some(held)) => (written != held).then_some(ColumnDoubt::InexactNumber),
+            // A finite double always prints as a decimal.
+            (_, None) => Some(ColumnDoubt::NonFiniteNumber),
+            (None, Some(_)) => Some(ColumnDoubt::InexactNumber),
         };
     }
     // A time's fraction past microseconds. A dotted date is not a fraction.
@@ -139,10 +207,11 @@ fn loses(data_type: &str, written: &str, typed: &str) -> bool {
     } else {
         written
     };
-    data_type.starts_with("TIME")
+    (data_type.starts_with("TIME")
         && time
             .rsplit_once('.')
-            .is_some_and(|(_, tail)| tail.bytes().take_while(u8::is_ascii_digit).count() > 6)
+            .is_some_and(|(_, tail)| tail.bytes().take_while(u8::is_ascii_digit).count() > 6))
+    .then_some(ColumnDoubt::FineTime)
 }
 
 /// Sign, significant digits and power of ten of a plain or scientific decimal text.
@@ -182,7 +251,7 @@ pub fn lossy_reads(
     let flagged = |binding: &str, column: &str| {
         registry
             .get(binding)
-            .is_some_and(|loaded| loaded.lossy_columns().contains(column))
+            .is_some_and(|loaded| loaded.lossy_columns().contains_key(column))
     };
     if matches!(rule.check, Check::QueryZeroRows { .. }) {
         return registry
@@ -190,7 +259,7 @@ pub fn lossy_reads(
             .flat_map(|(name, loaded)| {
                 loaded
                     .lossy_columns()
-                    .iter()
+                    .keys()
                     .map(|column| (name.to_owned(), column.clone()))
             })
             .collect();

@@ -14,6 +14,8 @@ use verify_core::{
     report::BindingReport,
 };
 
+use crate::lossy_csv::ColumnDoubt;
+
 pub const SUPPORTED_EXTENSIONS: &[&str] =
     &["csv", "json", "jsonl", "parquet", "xlsx", "xlsm", "xls"];
 const CSV_NULL_SENTINEL: &str = "__VERIFY_NULL_SENTINEL__";
@@ -125,12 +127,12 @@ pub struct LoadedBinding {
     relation_name: String,
     columns: Vec<BindingColumn>,
     metadata: BindingMetadata,
-    /// TRIAL (bd-qgt): CSV columns whose typed values may lose what the file says.
-    lossy_columns: BTreeSet<String>,
+    /// CSV columns whose typed values cannot be relied on, and why (bd-qgt).
+    lossy_columns: BTreeMap<String, ColumnDoubt>,
 }
 
 impl LoadedBinding {
-    pub fn lossy_columns(&self) -> &BTreeSet<String> {
+    pub fn lossy_columns(&self) -> &BTreeMap<String, ColumnDoubt> {
         &self.lossy_columns
     }
 
@@ -225,7 +227,7 @@ impl BindingRegistry {
                     byte_len: 0,
                     row_count,
                 },
-                lossy_columns: BTreeSet::new(),
+                lossy_columns: BTreeMap::new(),
             };
             bindings.insert(relation_name, loaded);
         }
@@ -620,7 +622,7 @@ fn load_single_binding(
         );
         crate::lossy_csv::lossy_columns(connection, &declared.name, &as_text, &columns)
     } else {
-        BTreeSet::new()
+        BTreeMap::new()
     };
 
     let content_hash = file_sha256(&path, &declared.name)?;

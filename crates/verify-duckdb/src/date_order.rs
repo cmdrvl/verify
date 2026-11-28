@@ -1,4 +1,4 @@
-//! TRIAL for bd-qgt, not merged: whether a CSV date column can be read in only one way.
+//! Whether a CSV date column can be read in only one way (bd-qgt).
 //!
 //! A column is judged from its own values, one file at a time. Only the date part of a value
 //! counts: the text before the first space or `T`. A column whose values all start with a
@@ -77,19 +77,33 @@ impl DateColumn {
         }
     }
 
-    pub(crate) fn is_ambiguous(&self) -> bool {
+    /// Why the column cannot be relied on, if it cannot.
+    pub(crate) fn problem(&self) -> Option<DateProblem> {
         if !self.other {
-            return false;
+            return None;
         }
         let surviving: Vec<usize> = (0..ORDERS.len())
             .filter(|order| self.survives[*order])
             .collect();
-        self.year_first
-            || surviving.is_empty()
-            || surviving.iter().any(|left| {
+        if self.year_first || surviving.is_empty() {
+            return Some(DateProblem::Unreadable);
+        }
+        surviving
+            .iter()
+            .any(|left| {
                 self.not_held[*left] || surviving.iter().any(|right| self.disagree[*left][*right])
             })
+            .then_some(DateProblem::Ambiguous)
     }
+}
+
+/// What is wrong with a date column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DateProblem {
+    /// Some value has two possible days, or the typed reading holds another day.
+    Ambiguous,
+    /// No one order reads every value.
+    Unreadable,
 }
 
 pub(crate) fn starts_with_a_year(text: &str) -> bool {
