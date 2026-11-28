@@ -337,6 +337,179 @@ fn keys_keep_the_typed_reading() {
     )]);
 }
 
+const ROW_KEY: &str = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
+const SECOND_KEY: &str = "7f9619ff-8b86-d011-b42d-00c04fc964ff";
+const UPPER: &str = "123E4567-E89B-12D3-A456-426614174000";
+const LOWER: &str = "123e4567-e89b-12d3-a456-426614174000";
+
+/// One row `{id, v}` under a UUID key.
+fn keyed(v: &str) -> String {
+    format!("{}\n", json!({ "id": ROW_KEY, "v": v }))
+}
+
+/// A key column keeps its typed reading; it does not keep the rest of the file typed.
+#[test]
+fn a_uuid_keyed_file_compares_its_other_strings_as_text() {
+    let one = |value: &str, operator: &str, literal: Value| {
+        let rows = keyed(value);
+        let mut expression = serde_json::Map::new();
+        expression.insert(operator.to_owned(), json!([{ "column": "v" }, literal]));
+        portable(
+            &[("input", rows.as_str())],
+            json!({ "op": "predicate", "binding": "input", "expr": expression }),
+        )
+    };
+    let (upper, lower) = (keyed(UPPER), keyed(LOWER));
+    let foreign_key = verdict(
+        &constraints(
+            &["input", "twin"],
+            "portable",
+            json!({ "op": "foreign_key", "binding": "input", "columns": ["v"],
+                "ref_binding": "twin", "ref_columns": ["v"] }),
+        ),
+        &[("input", upper.as_str()), ("twin", lower.as_str())],
+    );
+    let two_rows = format!(
+        "{}\n{}\n",
+        json!({ "id": ROW_KEY, "v": UPPER }),
+        json!({ "id": SECOND_KEY, "v": LOWER })
+    );
+    assert_all(vec![
+        (
+            "eq its own string",
+            one("Infinity", "eq", json!("Infinity")),
+            "PASS",
+        ),
+        (
+            "eq another spelling",
+            one("Infinity", "eq", json!("infinity")),
+            "FAIL",
+        ),
+        (
+            "a UUID value eq the other case",
+            one(UPPER, "eq", json!(LOWER)),
+            "FAIL",
+        ),
+        (
+            "a UUID value in a list of the other case",
+            one(UPPER, "in", json!([LOWER])),
+            "FAIL",
+        ),
+        ("foreign key to the other case", foreign_key, "FAIL"),
+        (
+            "two spellings are distinct",
+            portable(
+                &[("input", two_rows.as_str())],
+                json!({ "op": "unique", "binding": "input", "columns": ["v"] }),
+            ),
+            "PASS",
+        ),
+    ]);
+}
+
+/// A rule that reads the key column itself stays typed as a whole: comparing a typed key with
+/// another column's text would compare the two readings with each other.
+#[test]
+fn a_rule_that_reads_a_uuid_key_column_stays_typed() {
+    let rows = format!(
+        "{}\n",
+        json!({ "id": ROW_KEY, "parent": ROW_KEY.to_uppercase(), "v": "Infinity" })
+    );
+    let tables: Tables<'_> = &[("input", rows.as_str())];
+    let rule = |expression: Value| {
+        portable(
+            tables,
+            json!({ "op": "predicate", "binding": "input", "expr": expression }),
+        )
+    };
+    assert_all(vec![
+        (
+            "a row refers to its own key in the other case",
+            portable(
+                tables,
+                json!({ "op": "foreign_key", "binding": "input", "columns": ["parent"],
+                    "ref_binding": "input", "ref_columns": ["id"] }),
+            ),
+            "PASS",
+        ),
+        (
+            "parent is not the key",
+            rule(json!({ "ne": [{ "column": "parent" }, { "column": "id" }] })),
+            "FAIL",
+        ),
+        (
+            "a key test beside a temporal string refuses as before",
+            rule(json!({ "and": [
+                { "eq": [{ "column": "v" }, "Infinity"] },
+                { "eq": [{ "column": "id" }, ROW_KEY] },
+            ] })),
+            "E_SQL_ERROR",
+        ),
+    ]);
+}
+
+/// The typed reading refuses a date as a key in both lanes, and still does.
+#[test]
+fn date_keys_keep_the_typed_refusals() {
+    let rows = "{\"id\":\"2024-01-31\",\"v\":\"Infinity\"}\n";
+    assert_all(vec![
+        (
+            "portable",
+            portable(
+                &[("input", rows)],
+                json!({ "op": "predicate", "binding": "input",
+                    "expr": { "eq": [{ "column": "v" }, "Infinity"] } }),
+            ),
+            "E_SQL_ERROR",
+        ),
+        (
+            "across bindings",
+            across(
+                &[("input", rows), ("twin", rows)],
+                json!({ "eq": [{ "column": "v" }, { "binding": "twin", "column": "v" }] }),
+            ),
+            "E_KEY_INVALID",
+        ),
+    ]);
+}
+
+/// A query may compare keys as strings, so its string reading keeps even the keys as written,
+/// including in a run whose other rules read the keys typed.
+#[test]
+fn a_query_still_reads_keys_as_text() {
+    let rows = format!(
+        "{}\n",
+        json!({ "id": ROW_KEY.to_uppercase(), "v": "Infinity" })
+    );
+    let other_case = format!("SELECT 'r0' AS key__id FROM input WHERE id <> '{ROW_KEY}'");
+    let tables: Tables<'_> = &[("input", rows.as_str())];
+    let mut both = constraints(
+        &["input"],
+        "portable",
+        json!({ "op": "predicate", "binding": "input",
+            "expr": { "eq": [{ "column": "v" }, "Infinity"] } }),
+    );
+    both["rules"].as_array_mut().expect("rules").push(
+        json!({ "id": "QUERY", "severity": "error", "portability": "batch_only",
+            "check": { "op": "query_zero_rows", "bindings": ["input"], "query": other_case } }),
+    );
+    let directory = tempdir().expect("scratch");
+    let report = report(directory.path(), &both, tables);
+    let status = |rule: &str| {
+        report["results"]
+            .as_array()
+            .and_then(|results| results.iter().find(|result| result["rule_id"] == rule))
+            .and_then(|result| result["status"].as_str())
+            .unwrap_or("absent")
+            .to_owned()
+    };
+    assert_all(vec![
+        ("the query alone", query(tables, &other_case), "FAIL"),
+        ("the query beside a string rule", status("QUERY"), "fail"),
+        ("the string rule beside the query", status("RULE"), "pass"),
+    ]);
+}
+
 /// Two different strings are unequal and distinct: the four verdicts the operator accepted.
 #[test]
 fn different_strings_are_unequal_and_distinct() {

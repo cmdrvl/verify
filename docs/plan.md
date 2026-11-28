@@ -1018,8 +1018,10 @@ the other. CSV carries no types and is not covered by this rule.
   run in which any binding has such a column.
 - A `predicate`, `unique` or `foreign_key` rule is decided on the string reading
   if it uses such a column, uses every such column only in `eq`, `ne`, `in`,
-  `unique` or `foreign_key`, and reads no binding that has one as a key. Two
-  different strings are then unequal and distinct.
+  `unique` or `foreign_key`, and uses none of them that is a key field. Two
+  different strings are then unequal and distinct. In this reading a key field
+  keeps its typed reading, so keys are checked and matched as before; queries
+  read keys as text like any other such column.
 - Every other rule keeps the typed reading, including its refusals. This covers
   ordering, `min`, `max`, presence tests, key matching, and any rule that mixes
   one of these with an equality on such a column.

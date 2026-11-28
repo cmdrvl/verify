@@ -53,44 +53,51 @@ impl LookalikeColumns {
             .is_some_and(|columns| columns.contains(column))
     }
 
+    /// Whether some binding has such a column among its key fields.
+    pub fn has_lookalike_key(&self, declared: &[Binding]) -> bool {
+        declared.iter().any(|binding| {
+            binding
+                .key_fields
+                .iter()
+                .any(|key| self.contains(&binding.name, key))
+        })
+    }
+
     /// Whether a predicate, unique or foreign_key rule is decided on the string reading.
-    /// It must use such a column, use every such column only to test equality (`eq`, `ne`,
-    /// `in`, unique, foreign_key), and read no binding that has one as a key.
+    /// It must use such a column, and use every such column only to test equality (`eq`,
+    /// `ne`, `in`, unique, foreign_key). None of them may be a key field: keys keep their
+    /// typed reading ([`crate::StringKeys::AsTyped`]), and a rule that reads one would
+    /// compare the two readings with each other.
     ///
     /// One ordering, extremum or presence test of such a column keeps the whole rule on the
     /// typed reading: a rule answered half from each could pass where neither would.
     /// `query_zero_rows` is not decided here; it runs on both readings.
     pub fn rule_compares_strings(&self, rule: &Rule, declared: &[Binding]) -> bool {
-        let (anchor, uses) = column_uses(&rule.check);
         let mut found = false;
-        for used in &uses {
+        for used in column_uses(&rule.check) {
             if self.contains(used.binding, used.column) {
-                if !used.equality {
+                if !used.equality || is_key(declared, used.binding, used.column) {
                     return false;
                 }
                 found = true;
             }
         }
-        let participants: BTreeSet<&str> =
-            uses.iter().map(|used| used.binding).chain(anchor).collect();
         found
-            && !declared.iter().any(|binding| {
-                participants.contains(binding.name.as_str())
-                    && binding
-                        .key_fields
-                        .iter()
-                        .any(|key| self.contains(&binding.name, key))
-            })
     }
 }
 
-/// The rule's anchor binding and the columns it reads.
-fn column_uses(check: &Check) -> (Option<&str>, Vec<Use<'_>>) {
+fn is_key(declared: &[Binding], binding: &str, column: &str) -> bool {
+    declared.iter().any(|candidate| {
+        candidate.name == binding && candidate.key_fields.iter().any(|key| key == column)
+    })
+}
+
+/// The columns a rule reads.
+fn column_uses(check: &Check) -> Vec<Use<'_>> {
     let mut uses = Vec::new();
-    let anchor = match check {
+    match check {
         Check::Unique { binding, columns } => {
             equalities(&mut uses, binding, columns);
-            Some(binding)
         }
         Check::ForeignKey {
             binding,
@@ -100,19 +107,17 @@ fn column_uses(check: &Check) -> (Option<&str>, Vec<Use<'_>>) {
         } => {
             equalities(&mut uses, binding, columns);
             equalities(&mut uses, ref_binding, ref_columns);
-            Some(binding)
         }
         Check::Predicate { binding, expr } => {
             predicate_uses(binding, expr, &mut uses);
-            Some(binding)
         }
         // None of these is a test of equality alone, so they keep the typed reading.
         Check::NotNull { .. }
         | Check::RowCount { .. }
         | Check::AggregateCompare { .. }
-        | Check::QueryZeroRows { .. } => None,
-    };
-    (anchor.map(String::as_str), uses)
+        | Check::QueryZeroRows { .. } => {}
+    }
+    uses
 }
 
 fn equalities<'a>(uses: &mut Vec<Use<'a>>, binding: &'a str, columns: &'a [String]) {

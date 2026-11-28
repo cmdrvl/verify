@@ -20,9 +20,9 @@ use verify_core::{
 };
 use verify_duckdb::{
     BatchBindingError, BatchBindingInput, BatchBindingLimits, BatchContext, BindingPredicateError,
-    BindingRegistry, LookalikeColumns, duckdb_cell_to_protocol, duckdb_type_is_temporal,
-    evaluate_binding_predicate, execute_query_rules, prepare_batch_context, prepare_string_context,
-    query_cells, quote_identifier, verify_locks,
+    BindingRegistry, LookalikeColumns, StringKeys, duckdb_cell_to_protocol,
+    duckdb_type_is_temporal, evaluate_binding_predicate, execute_query_rules,
+    prepare_batch_context, prepare_string_context, query_cells, quote_identifier, verify_locks,
 };
 use verify_engine::{Relation, SummaryEngine, portable_relation, portable_row};
 
@@ -416,11 +416,12 @@ fn load_refusal(
     )
 }
 
-/// The string reading of the bindings (bd-yty), loaded only when a rule first needs it.
+/// The string readings of the bindings (bd-yty), each loaded only when a rule first needs it.
 struct StringReading {
     inputs: Vec<BatchBindingInput>,
     limits: BatchBindingLimits,
-    context: Option<BatchContext>,
+    keys_as_written: Option<BatchContext>,
+    keys_as_typed: Option<BatchContext>,
 }
 
 impl StringReading {
@@ -428,7 +429,8 @@ impl StringReading {
         Self {
             inputs,
             limits,
-            context: None,
+            keys_as_written: None,
+            keys_as_typed: None,
         }
     }
 
@@ -437,13 +439,20 @@ impl StringReading {
         constraints: &ConstraintSet,
         constraint_hash: &str,
         typed: &BindingRegistry,
+        keys: StringKeys,
     ) -> Result<&BatchContext, VerifyReport> {
-        let context = match self.context.take() {
-            Some(context) => context,
-            None => prepare_string_context(constraints, self.inputs.clone(), self.limits, typed)
-                .map_err(|error| load_refusal(constraints, constraint_hash, &error))?,
+        let slot = match keys {
+            StringKeys::AsWritten => &mut self.keys_as_written,
+            StringKeys::AsTyped => &mut self.keys_as_typed,
         };
-        Ok(self.context.insert(context))
+        let context = match slot.take() {
+            Some(context) => context,
+            None => {
+                prepare_string_context(constraints, self.inputs.clone(), self.limits, typed, keys)
+                    .map_err(|error| load_refusal(constraints, constraint_hash, &error))?
+            }
+        };
+        Ok(slot.insert(context))
     }
 }
 
@@ -462,6 +471,13 @@ fn evaluate_batch(
     let lookalikes = LookalikeColumns::of(&registry);
     let compares_strings =
         |rule: &Rule| lookalikes.rule_compares_strings(rule, &constraints.bindings);
+    // Rules keep keys typed; queries read them as text. Without such a key the two string
+    // readings are the same, and one serves both.
+    let rule_keys = if lookalikes.has_lookalike_key(&constraints.bindings) {
+        StringKeys::AsTyped
+    } else {
+        StringKeys::AsWritten
+    };
 
     // Build binding reports with optional lock verification.
     let mut bindings = registry.binding_reports();
@@ -496,7 +512,7 @@ fn evaluate_batch(
         ..constraints.clone()
     };
     let string_relations = if by_string.rules.iter().any(routes_to_portable_engine) {
-        let second = strings.context(constraints, constraint_hash, &registry)?;
+        let second = strings.context(constraints, constraint_hash, &registry, rule_keys)?;
         materialize_all_bindings(
             second.connection(),
             second.bindings(),
@@ -528,7 +544,8 @@ fn evaluate_batch(
             Check::QueryZeroRows { .. } => continue,
             Check::Predicate { .. } if rule.portability == Portability::BatchOnly => {
                 let (connection, registry) = if on_strings {
-                    let second = strings.context(constraints, constraint_hash, &registry)?;
+                    let second =
+                        strings.context(constraints, constraint_hash, &registry, rule_keys)?;
                     (second.connection(), second.bindings())
                 } else {
                     (&connection, &registry)
@@ -587,7 +604,8 @@ fn evaluate_batch(
                 if result.status != ResultStatus::Pass {
                     continue;
                 }
-                let second = strings.context(constraints, constraint_hash, &registry)?;
+                let keys = StringKeys::AsWritten;
+                let second = strings.context(constraints, constraint_hash, &registry, keys)?;
                 // A query written for the typed columns may not run on the strings; it
                 // then has no second answer and the typed one stands.
                 if let Ok(mut found) = execute_query_rules(second.connection(), one)

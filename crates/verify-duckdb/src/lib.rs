@@ -18,7 +18,8 @@ pub use binding_predicates::{
 };
 pub use bindings::{
     BatchBindingError, BatchBindingInput, BatchBindingLimits, BindingColumn, BindingFormat,
-    BindingMetadata, BindingRegistry, LoadedBinding, SUPPORTED_EXTENSIONS, quote_identifier,
+    BindingMetadata, BindingRegistry, LoadedBinding, SUPPORTED_EXTENSIONS, StringKeys,
+    quote_identifier,
 };
 pub use fetch::{Cell, CellRows, WideDecimal, WideNested, query_cells};
 pub use lock_check::{LockError, verify_locks};
@@ -91,18 +92,25 @@ pub fn prepare_batch_context(
     })
 }
 
-/// The same bindings again, on a second connection, with every JSON column that was typed
-/// from what its strings look like loaded as VARCHAR (see [`string_reading`]). `typed` is
-/// the registry of the typed connection, which this leaves untouched: a separate database is
-/// out of reach of every statement run there.
+/// The same bindings again, on another connection, with the JSON columns that were typed
+/// from what their strings look like loaded as VARCHAR (see [`string_reading`]); `keys` says
+/// what happens to a key among them. `typed` is the registry of the typed connection, which
+/// this leaves untouched: a separate database is out of reach of every statement run there.
 pub fn prepare_string_context(
     constraints: &ConstraintSet,
     inputs: Vec<BatchBindingInput>,
     limits: BatchBindingLimits,
     typed: &BindingRegistry,
+    keys: StringKeys,
 ) -> Result<BatchContext, BatchBindingError> {
     let connection = Connection::open_in_memory().map_err(BatchBindingError::open_connection)?;
-    let bindings = bindings::load_registry(&connection, constraints, inputs, limits, Some(typed))?;
+    let bindings = bindings::load_registry(
+        &connection,
+        constraints,
+        inputs,
+        limits,
+        Some((typed, keys)),
+    )?;
     lock_down(&connection)?;
 
     Ok(BatchContext {
@@ -118,7 +126,8 @@ mod string_reading_tests {
     use verify_core::{constraint::ConstraintSet, refusal::RefusalCode};
 
     use super::{
-        BatchBindingInput, BatchBindingLimits, prepare_batch_context, prepare_string_context,
+        BatchBindingInput, BatchBindingLimits, StringKeys, prepare_batch_context,
+        prepare_string_context,
     };
 
     /// The report names the typed reading's bytes, so the string reading refuses others.
@@ -143,14 +152,22 @@ mod string_reading_tests {
         };
         assert_eq!(column(&typed), "DATE");
 
-        let strings =
-            prepare_string_context(&constraints, inputs.clone(), limits, typed.bindings())
-                .expect("same bytes");
-        assert_eq!(column(&strings), "VARCHAR");
+        let strings = |inputs: Vec<BatchBindingInput>| {
+            prepare_string_context(
+                &constraints,
+                inputs,
+                limits,
+                typed.bindings(),
+                StringKeys::AsWritten,
+            )
+        };
+        assert_eq!(
+            column(&strings(inputs.clone()).expect("same bytes")),
+            "VARCHAR"
+        );
 
         fs::write(&path, "{\"id\":\"r0\",\"d\":\"2024-02-01\"}\n").expect("jsonl rewritten");
-        let error = prepare_string_context(&constraints, inputs, limits, typed.bindings())
-            .expect_err("changed bytes");
+        let error = strings(inputs).expect_err("changed bytes");
         assert_eq!(error.refusal_code(), RefusalCode::Io);
     }
 }

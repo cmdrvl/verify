@@ -422,15 +422,24 @@ pub fn load_binding_registry(
     load_registry(connection, constraints, inputs, limits, None)
 }
 
-/// With `typed`, the registry the typed reading loaded, this loads the string reading of
-/// the same files: each table is still created once, with every JSON column that was typed
-/// from its strings declared VARCHAR.
+/// What a string reading does with a declared key column typed from its strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StringKeys {
+    /// Loaded as VARCHAR like the rest. A query may compare keys as strings.
+    AsWritten,
+    /// Left as the typed reading has it, so that keys are checked and matched as before.
+    AsTyped,
+}
+
+/// With `typed`, the registry the typed reading loaded, this loads a string reading of the
+/// same files: each table is still created once, with the JSON columns that were typed from
+/// their strings declared VARCHAR, except the keys that [`StringKeys`] leaves typed.
 pub(crate) fn load_registry(
     connection: &Connection,
     constraints: &ConstraintSet,
     inputs: Vec<BatchBindingInput>,
     limits: BatchBindingLimits,
-    typed: Option<&BindingRegistry>,
+    typed: Option<(&BindingRegistry, StringKeys)>,
 ) -> Result<BindingRegistry, BatchBindingError> {
     let declared = constraints
         .bindings
@@ -469,7 +478,7 @@ pub(crate) fn load_registry(
             path,
             sheet.as_deref(),
             limits,
-            typed.and_then(|registry| registry.get(&declared_binding.name)),
+            typed.and_then(|(registry, keys)| Some((registry.get(&declared_binding.name)?, keys))),
         )?;
         bindings.insert(declared_binding.name.clone(), loaded);
     }
@@ -483,7 +492,7 @@ fn load_single_binding(
     path: PathBuf,
     sheet: Option<&str>,
     limits: BatchBindingLimits,
-    typed: Option<&LoadedBinding>,
+    typed: Option<(&LoadedBinding, StringKeys)>,
 ) -> Result<LoadedBinding, BatchBindingError> {
     let metadata = fs::metadata(&path).map_err(|source| BatchBindingError::Io {
         binding: declared.name.clone(),
@@ -539,14 +548,23 @@ fn load_single_binding(
     let load_path = worksheet_csv
         .as_ref()
         .map_or(path.as_path(), |file| file.path());
-    let looks_alike = typed.filter(|typed| {
-        typed
-            .columns
-            .iter()
-            .any(|column| inferred_from_strings(format, column))
-    });
+    let kept_typed: &[String] = match typed {
+        Some((_, StringKeys::AsTyped)) => &declared.key_fields,
+        _ => &[],
+    };
+    let as_text = |column: &BindingColumn| {
+        inferred_from_strings(format, column) && !kept_typed.contains(&column.name)
+    };
+    let looks_alike = typed.filter(|(typed, _)| typed.columns.iter().any(as_text));
     let load_sql = match looks_alike {
-        Some(typed) => string_load_sql(connection, format, &declared.name, &path, &typed.columns)?,
+        Some((typed, _)) => string_load_sql(
+            connection,
+            format,
+            &declared.name,
+            &path,
+            &typed.columns,
+            &as_text,
+        )?,
         None => format.create_sql(&declared.name, load_path),
     };
     connection
@@ -590,7 +608,7 @@ fn load_single_binding(
 
     let content_hash = file_sha256(&path, &declared.name)?;
     // The report names the bytes of the typed reading, so the second must be of the same.
-    if typed.is_some_and(|typed| typed.metadata.content_hash != content_hash) {
+    if typed.is_some_and(|(typed, _)| typed.metadata.content_hash != content_hash) {
         return Err(BatchBindingError::Io {
             binding: declared.name.clone(),
             path,
@@ -655,9 +673,9 @@ pub(crate) fn inferred_from_strings(format: BindingFormat, column: &BindingColum
         && !JSON_VALUE_TYPES.contains(&column.data_type.as_str())
 }
 
-/// The load statement of the string reading. JSON says which values are strings, so where the
-/// reader typed one as a date, time, timestamp or UUID, the column is declared VARCHAR, which
-/// keeps each string as written. Every other column keeps the type of the typed reading.
+/// The load statement of a string reading. JSON says which values are strings, so where the
+/// reader typed one as a date, time, timestamp or UUID, a column `as_text` picks is declared
+/// VARCHAR, which keeps each string as written. Every other column keeps its typed type.
 ///
 /// Declared columns are matched to object keys by name. DuckDB renames a key it cannot use as
 /// a column name (keys differing only in case, an empty key), and a renamed column would match
@@ -668,6 +686,7 @@ fn string_load_sql(
     relation_name: &str,
     path: &Path,
     typed_columns: &[BindingColumn],
+    as_text: &dyn Fn(&BindingColumn) -> bool,
 ) -> Result<String, BatchBindingError> {
     let keys =
         json_object_keys(connection, format, path).map_err(|source| BatchBindingError::Load {
@@ -693,7 +712,7 @@ fn string_load_sql(
     let columns = typed_columns
         .iter()
         .map(|column| {
-            let data_type = if inferred_from_strings(format, column) {
+            let data_type = if as_text(column) {
                 "VARCHAR"
             } else {
                 column.data_type.as_str()
