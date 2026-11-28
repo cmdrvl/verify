@@ -1,9 +1,10 @@
 //! TRIAL for bd-qgt, not merged.
 //!
 //! DuckDB types each CSV column from its contents, and some typed values lose what the file
-//! says: a number a double cannot hold, a date that does not start with the year (read as
-//! month/day or day/month from the whole file), `Infinity`, `epoch`, a fraction past
-//! microseconds. Different cells can then compare equal, or in another order.
+//! says: a number a double cannot hold, a date column that can be read two ways or in no
+//! known way ([`crate::date_order`], which `infinity` and `epoch` fall under), `Infinity` and
+//! `NaN`, a time fraction past microseconds. Different cells can then compare equal, or in
+//! another order.
 //!
 //! The scoped refusal: a PASS that depends on such a column is not given. A predicate or
 //! portable rule depends on the columns it reads, keys included. A query depends on every
@@ -18,7 +19,7 @@ use verify_core::constraint::{
     PredicateOperand, Rule,
 };
 
-use crate::{BindingColumn, BindingRegistry, quote_identifier};
+use crate::{BindingColumn, BindingRegistry, date_order::DateColumn, quote_identifier};
 
 /// The columns of a freshly loaded CSV relation whose typed values may lose what the file
 /// says. `reader` is the `read_csv_auto(...)` call that reads the same file with every column
@@ -91,18 +92,34 @@ fn compare_readings(
     ))?;
     let mut rows = statement.query([])?;
     let mut lossy = BTreeSet::new();
+    // A date's order is a matter for the whole column, so it is judged after the last row.
+    let mut dates = vec![DateColumn::default(); candidates.len()];
     while let Some(row) = rows.next()? {
         for (position, column) in candidates.iter().enumerate() {
             let written: Option<String> = row.get(2 * position)?;
             let typed: Option<String> = row.get(2 * position + 1)?;
-            if let (Some(written), Some(typed)) = (written, typed)
-                && loses(&column.data_type, &written, &typed)
-            {
-                lossy.insert(column.name.clone());
+            if let (Some(written), Some(typed)) = (written, typed) {
+                if has_a_date(&column.data_type) {
+                    dates[position].see(&written, &typed);
+                }
+                if loses(&column.data_type, &written, &typed) {
+                    lossy.insert(column.name.clone());
+                }
             }
         }
     }
+    lossy.extend(
+        candidates
+            .iter()
+            .zip(&dates)
+            .filter(|(_, dates)| dates.is_ambiguous())
+            .map(|(column, _)| column.name.clone()),
+    );
     Ok(Some(lossy))
+}
+
+fn has_a_date(data_type: &str) -> bool {
+    data_type.starts_with("DATE") || data_type.starts_with("TIMESTAMP")
 }
 
 fn loses(data_type: &str, written: &str, typed: &str) -> bool {
@@ -113,20 +130,19 @@ fn loses(data_type: &str, written: &str, typed: &str) -> bool {
             _ => true,
         };
     }
-    if (data_type.starts_with("DATE") || data_type.starts_with("TIMESTAMP"))
-        && !starts_with_a_year(written.trim())
-    {
-        return true;
-    }
+    // A time's fraction past microseconds. A dotted date is not a fraction.
+    let time = if has_a_date(data_type) {
+        written
+            .trim()
+            .split_once([' ', 'T'])
+            .map_or("", |(_, time)| time)
+    } else {
+        written
+    };
     data_type.starts_with("TIME")
-        && written
+        && time
             .rsplit_once('.')
             .is_some_and(|(_, tail)| tail.bytes().take_while(u8::is_ascii_digit).count() > 6)
-}
-
-fn starts_with_a_year(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() > 4 && bytes[..4].iter().all(u8::is_ascii_digit) && !bytes[4].is_ascii_digit()
 }
 
 /// Sign, significant digits and power of ten of a plain or scientific decimal text.

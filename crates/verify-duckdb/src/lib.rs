@@ -2,6 +2,7 @@
 
 pub mod binding_predicates;
 pub mod bindings;
+mod date_order;
 pub mod fetch;
 pub mod lock_check;
 pub mod lossy_csv;

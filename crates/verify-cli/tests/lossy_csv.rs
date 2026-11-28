@@ -148,20 +148,190 @@ fn a_pass_that_depends_on_a_lossy_column_refuses() {
     ]);
 }
 
-/// A date that does not start with the year is refused even when it was read correctly: the
-/// trial does not tell the two apart.
+/// One column `d` with these values.
+fn column(values: &[&str]) -> String {
+    let rows: Vec<String> = values
+        .iter()
+        .enumerate()
+        .map(|(row, value)| format!("r{row},{value}"))
+        .collect();
+    format!("id,d\n{}\n", rows.join("\n"))
+}
+
+/// The verdict of a rule that reads `d` and holds of any file without blanks.
+fn reading_d(values: &[&str]) -> String {
+    let text = column(values);
+    verdict(
+        &[("input", text.as_str())],
+        "portable",
+        json!({ "op": "not_null", "binding": "input", "columns": ["d"] }),
+    )
+}
+
+fn each(cases: &[(&'static str, &[&str])], want: &'static str) {
+    assert_all(
+        cases
+            .iter()
+            .map(|(name, values)| (*name, reading_d(values), want))
+            .collect(),
+    );
+}
+
+/// A column whose own values force one reading, which released holds, is not refused.
 #[test]
-fn a_correctly_read_month_day_year_column_also_refuses() {
-    let rows = "id,d\na,10/15/2024\nb,11/20/2024\n";
-    assert_all(vec![(
-        "read as month/day",
-        verdict(
-            &[("input", rows)],
-            "portable",
-            json!({ "op": "not_null", "binding": "input", "columns": ["d"] }),
-        ),
+fn a_date_column_with_one_possible_reading_passes() {
+    each(
+        &[
+            ("month first, forced", &["10/15/2024", "11/20/2024"]),
+            ("day first, forced", &["13/01/2024", "02/03/2024"]),
+            (
+                "one value forces it",
+                &["01/02/2024", "03/04/2024", "01/13/2024"],
+            ),
+            ("29 February forces it", &["02/29/2024", "01/05/2024"]),
+            ("day equals month", &["01/01/2024", "05/05/2024"]),
+            ("dots", &["13.01.2024", "01.02.2024"]),
+            (
+                "twelve-hour timestamps",
+                &["10/15/2024 02:05:00 PM", "11/20/2024 03:00:00 AM"],
+            ),
+            ("two-digit year", &["01/15/24", "12/31/24"]),
+        ],
+        "PASS",
+    );
+}
+
+/// A column that can be read two ways, or in no way this rule knows, is refused.
+#[test]
+fn an_ambiguous_date_column_refuses() {
+    each(
+        &[
+            ("every value twelve or less", &["01/02/2024", "03/04/2024"]),
+            ("dashes", &["01-02-2024", "03-04-2024"]),
+            (
+                "twelve-hour timestamps",
+                &["10/01/2024 02:05:00 PM", "11/01/2024 03:00:00 AM"],
+            ),
+            ("two-digit year read as year first", &["05/01/24"]),
+            (
+                "two-digit day first, also a year first",
+                &["15/03/24", "20/04/24"],
+            ),
+            ("infinity among dates", &["01/13/2024", "infinity"]),
+            ("epoch among dates", &["01/13/2024", "epoch"]),
+        ],
         REFUSED,
+    );
+}
+
+/// A column is judged by its own values, not by what another column of its file forces.
+#[test]
+fn another_column_does_not_settle_an_ambiguous_one() {
+    let text = "id,a,b\nr0,01/02/2024,13/01/2024\nr1,03/04/2024,14/02/2024\n";
+    let reading = |name: &str| {
+        verdict(
+            &[("input", text)],
+            "portable",
+            json!({ "op": "not_null", "binding": "input", "columns": [name] }),
+        )
+    };
+    assert_all(vec![
+        ("the ambiguous column", reading("a"), REFUSED),
+        ("the forced column", reading("b"), "PASS"),
+    ]);
+}
+
+/// Read by a query, which released answers even over NaN: a portable rule over NaN or
+/// Infinity already refuses, and a refusal is left as it is.
+#[test]
+fn numbers_that_lose_information_still_refuse() {
+    let reading = |values: &[&str]| {
+        let text = column(values);
+        verdict(
+            &[("input", text.as_str())],
+            "batch_only",
+            query(
+                &["input"],
+                "SELECT id AS key__id FROM input WHERE d IS NULL",
+            ),
+        )
+    };
+    let cases: [(&str, &[&str]); 5] = [
+        ("20-digit id", &["12345678901234567890"]),
+        ("20-decimal rate", &["0.05123456789012345678"]),
+        ("NaN", &["1.5", "NaN"]),
+        ("Infinity", &["1.5", "Infinity"]),
+        ("a fraction past microseconds", &["10:00:00.1234567"]),
+    ];
+    assert_all(
+        cases
+            .iter()
+            .map(|(name, values)| (*name, reading(values), REFUSED))
+            .collect(),
+    );
+}
+
+/// Nothing is carried from one file to another: each reads by its own values.
+#[test]
+fn two_files_are_judged_one_at_a_time() {
+    let compare = |current: &[&str], prior: &[&str], operator: &str| {
+        let (current, prior) = (column(current), column(prior));
+        let mut expression = serde_json::Map::new();
+        expression.insert(
+            operator.to_owned(),
+            json!([{ "column": "d" }, { "binding": "prior", "column": "d" }]),
+        );
+        verdict(
+            &[("input", current.as_str()), ("prior", prior.as_str())],
+            "batch_only",
+            row("input", Value::Object(expression)),
+        )
+    };
+    assert_all(vec![
+        (
+            "one day written in two orders",
+            compare(&["13/01/2024"], &["01/13/2024"], "eq"),
+            "PASS",
+        ),
+        // Each order is forced, so the same text in the first row is two days.
+        (
+            "one text, two orders",
+            compare(
+                &["01/02/2024", "13/01/2024"],
+                &["01/02/2024", "01/13/2024"],
+                "eq",
+            ),
+            "FAIL",
+        ),
+        (
+            "one side ambiguous",
+            compare(&["13/02/2024"], &["01/02/2024"], "gte"),
+            REFUSED,
+        ),
+    ]);
+}
+
+#[test]
+fn a_column_no_order_reads_keeps_the_released_refusal() {
+    assert_all(vec![(
+        "two orders in one column",
+        reading_d(&["13/01/2024", "01/13/2024"]),
+        "E_IO",
     )]);
+}
+
+/// Known limits: text alone cannot show these, so they pass although they may be misread.
+#[test]
+fn what_one_column_cannot_show_still_passes() {
+    each(
+        &[
+            // A column that really mixes orders, with one value only month-first can read.
+            ("mixed orders", &["03/04/2024", "01/13/2024"]),
+            // The century is not written: 69 is read as 1969.
+            ("century", &["06/30/69", "01/15/24"]),
+        ],
+        "PASS",
+    );
 }
 
 #[test]
