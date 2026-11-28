@@ -297,6 +297,8 @@ Portable rule ops:
 - `aggregate_compare`
 - `foreign_key`
 
+`aggregate_compare` `sum` and `avg` add exactly, so row order cannot change a verdict. A decimal fraction means the number a report prints for it: `0.1 + 0.2` equals `0.3`. Call these changes from released 0.7.6 out in the release notes. Some verdicts differ, because 0.7.6 added in row order with floating-point rounding. And until numbers are loaded exactly, a `sum` or `avg` **refuses** when a summed value, a threshold or the tolerance is a fraction-form number of magnitude 2^53 or more, because it may already have been rounded; 0.7.6 answered such rules. `verify run` reports the refusal as `E_BAD_CONSTRAINTS`, embedded evaluation as `E_BAD_EXPR`. This does not make loading exact: a decimal already rounded when it was read stays rounded.
+
 Batch-only execution cases:
 
 - `query_zero_rows`

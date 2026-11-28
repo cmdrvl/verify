@@ -1201,6 +1201,8 @@ fn run_oracle_arm(
     let mut mismatches = Vec::new();
     let mut tally = BTreeMap::<&str, usize>::new();
     let mut label = "";
+    let mut interim_refusals = 0_usize;
+    let mut subnormal_sums = Vec::new();
     for case_number in 0..cases {
         let seed = case_seed(arm, case_number);
         let mut rng = Rng::new(seed);
@@ -1214,7 +1216,28 @@ fn run_oracle_arm(
                 Verdict::Refused(_) => "refusal",
             })
             .or_default() += 1;
+        // A deliberate interim policy (bd-vhs), not an agreement between lanes: verify must
+        // refuse here, whatever DuckDB answers. DuckDB is not an oracle for these cases.
+        if must_refuse_until_loading_is_exact(&case) {
+            interim_refusals += 1;
+            if left != Verdict::Refused("E_BAD_EXPR".to_owned()) {
+                mismatches.push(format!(
+                    "seed {seed:#x} check={} must refuse a wide fraction-form number\n  portable={left:?}",
+                    case.check
+                ));
+            }
+            continue;
+        }
         if left != right {
+            let shown = SUBNORMAL_SUMS.iter().any(|&(known, verify, duckdb)| {
+                known == seed
+                    && left == aggregate_verdict(verify)
+                    && right == aggregate_verdict(duckdb)
+            });
+            if shown {
+                subnormal_sums.push(seed);
+                continue;
+            }
             let triggers = oracle_defect_triggers(&case);
             if !triggers.is_empty() && current_engine_model(&case).as_ref() == Some(&left) {
                 known.record(&triggers);
@@ -1235,6 +1258,72 @@ fn run_oracle_arm(
     eprintln!("arm S {label} DuckDB outcomes: {tally:?}");
     report_mismatches(&format!("arm S {label}"), &mismatches);
     known.assert_reached(&format!("arm S {label}"), expected_divergences);
+    // Both lists are exact: a case that stops occurring, or a rule that starts excusing more
+    // cases, has to be looked at again.
+    let aggregates = arm == AGGREGATE_ARM;
+    assert_eq!(
+        interim_refusals,
+        if aggregates { INTERIM_REFUSALS } else { 0 },
+        "arm S {label}: cases under the interim refusal policy"
+    );
+    let expected: Vec<u64> = SUBNORMAL_SUMS
+        .iter()
+        .filter(|_| aggregates)
+        .map(|&(seed, _, _)| seed)
+        .collect();
+    assert_eq!(
+        subnormal_sums, expected,
+        "arm S {label}: shown subnormal sums"
+    );
+}
+
+const AGGREGATE_ARM: u64 = 0x55;
+
+/// How many generated cases of the aggregate arm the interim refusal policy covers.
+const INTERIM_REFUSALS: usize = 21;
+
+/// `(seed, verify passes, DuckDB passes)`: the two shown cases (bd-vhs) in which a stored
+/// `5e-324` decides. The exact sum keeps it and DuckDB's DOUBLE sum drops it: `-1.5 + 2.0 +
+/// 5e-324 ne 0.5`, and `9 + 1 + 0 + 5e-324 lte 10`. No other difference is excused, even in a
+/// column that holds `5e-324`.
+const SUBNORMAL_SUMS: [(u64, bool, bool); 2] =
+    [(0x55_0000_0104, true, false), (0x55_0000_0202, false, true)];
+
+fn aggregate_verdict(pass: bool) -> Verdict {
+    Verdict::Decided {
+        pass,
+        failing: Vec::new(),
+    }
+}
+
+/// A fraction-form number of magnitude 2^53 or more may already have been rounded.
+fn is_wide_fraction(value: &Value) -> bool {
+    value.as_i64().is_none()
+        && value.as_u64().is_none()
+        && value
+            .as_f64()
+            .is_some_and(|number| number.abs() >= 9_007_199_254_740_992.0)
+}
+
+/// Until numbers are loaded exactly (bd-1t5), `sum` and `avg` must refuse when a summed
+/// value, the threshold or the tolerance is such a number. Read from the case's inputs alone.
+fn must_refuse_until_loading_is_exact(case: &OracleCase) -> bool {
+    if case.label != "aggregate_compare" {
+        return false;
+    }
+    let (function, column) = first_entry(&case.check["aggregate"]);
+    if !matches!(function, "sum" | "avg") {
+        return false;
+    }
+    let table = &case.tables[0].1;
+    let index = table.index(column.as_str().expect("column name"));
+    let compare = &case.check["compare"];
+    is_wide_fraction(first_entry(compare).1)
+        || compare.get("tolerance").is_some_and(is_wide_fraction)
+        || table
+            .rows
+            .iter()
+            .any(|row| is_wide_fraction(&row[index].json))
 }
 
 #[test]
@@ -1264,7 +1353,7 @@ fn arm_s_row_count_matches_duckdb() {
 
 #[test]
 fn arm_s_aggregate_compare_matches_duckdb() {
-    run_oracle_arm(0x55, 600, aggregate_case, &[BEAD_F64_ROUNDING]);
+    run_oracle_arm(AGGREGATE_ARM, 600, aggregate_case, &[]);
 }
 
 /// No case here can trigger a filed defect, so the lanes must agree on every one.
@@ -1875,19 +1964,12 @@ fn current_engine_model(case: &OracleCase) -> Option<Verdict> {
             let (function, column) = first_entry(&case.check["aggregate"]);
             let index = input.index(column.as_str()?);
             let values = input.rows.iter().map(|row| row[index].json.clone());
-            let observed = match function {
-                "sum" | "avg" => {
-                    let mut sum = 0.0_f64;
-                    for value in values {
-                        sum += value.as_f64()?;
-                    }
-                    if function == "avg" {
-                        sum /= input.rows.len() as f64;
-                    }
-                    Value::Number(serde_json::Number::from_f64(sum)?)
-                }
-                _ => documented_extremum(function, input.kind(column.as_str()?), values)?,
-            };
+            // `sum` and `avg` are exact, so they have no filed defect to model: any
+            // difference in them is a mismatch.
+            if matches!(function, "sum" | "avg") {
+                return None;
+            }
+            let observed = documented_extremum(function, input.kind(column.as_str()?), values)?;
             let compare = &case.check["compare"];
             let (operator, expected) = first_entry(compare);
             // A declared tolerance that is not a number of zero or more has no verdict. (A

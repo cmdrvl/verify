@@ -25,6 +25,15 @@
 //! * "run lock:" backslash member, spaced member and trailing slash member. Member paths are no
 //!   longer rewritten, and `\` is part of a name, so these inputs are not locked.
 //!
+//! Six more cases changed when `sum` became exact (bd-vhs): "values keyed", "values keyed
+//! other key", "values explicit", "values human keyed sampled" and "one-step with --key," keyed
+//! and explicit. Only what their SUM rule reports differs. Its inputs are the integers 1, 1, 2,
+//! 9007199254740993 and 4, whose sum is 9007199254741001; 0.7.6 added them as floats in row
+//! order and printed 9007199254741000.0. The new values were derived outside verify: the sum by
+//! integer addition; each keyed marker as HMAC-SHA256 of its text under the case's key, cut to
+//! 32 hex digits; and the one witness `output_hash` as FNV-1a 64 of the report without its
+//! final newline. Both methods first reproduced the values 0.7.6 recorded.
+//!
 //! In witness lines `id`, `binary_hash`, `ts` and the tool version vary, so they are masked.
 //! The `id` is checked separately: it is FNV-1a 64 of the line with the `id` left empty.
 
