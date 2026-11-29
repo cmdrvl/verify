@@ -88,7 +88,7 @@ These are still open. **Wrong results come first.**
 Wrong PASS or wrong verdict:
 
 - **JSON Lines text read as a date or special value.** Two different strings, `Infinity` and `infinity`, in two files compare equal.
-- **CSV values guessed as numbers or dates.** Two different 20-digit integers in two files compare equal, and so do `Infinity` and `infinity`. Month/day/year dates can be read day first: `10/01/2024` and `11/01/2024` pass a check for dates after 31 March 2024, and adding `10/15/2024` makes the same check fail.
+- **CSV values guessed as numbers or dates.** Two different 20-digit integers in two files compare equal, and so do `Infinity` and `infinity`. Month/day/year dates can be read day first. Take a rule saying that **no** date is after 31 March 2024: it lists the dates after that day and must find none. Over `10/01/2024` and `11/01/2024` it **passes**, although read month first, as October and November, both are after that day. Adding `10/15/2024` to the file makes the same rule fail.
 - **A CSV date column that loads as text is compared as text.** A column with one impossible date (`01/15/2025` and `02/30/2024`) loads as text, and so does a column of timestamps without seconds (`01/15/2025 10:00` and `03/01/2024 11:00`). A `query_zero_rows` rule listing the rows after `'12/31/2024'` (for the timestamps, `'12/31/2024 23:59'`) then finds none and **passes**, although one row is in 2025: as text, `01/15/2025` comes before `12/31/2024`. Only `query_zero_rows` rules were run for this.
 - **`sum` depends on row order and rounds.** The rows 1e16, 1, -1e16 give a different verdict from 1e16, -1e16, 1. A sum of 0.1 and 0.2 counts as greater than 0.3, and 100.10 + 200.20 + 300.30 does not equal 600.6.
 - **Large numbers and decimals are rounded.** 9007199254740993 equals 9007199254740992, and so does the sum of 9007199254740992 and 1. A `foreign_key` on the decimal 12345678901234567.88 resolves to 12345678901234567.89. The other way round, `unique` reports those two decimals as duplicates.
@@ -115,7 +115,7 @@ Refused or reported late, though valid or detectable:
 
 ## How this was checked
 
-Behaviour changes and known issues were run with made-up data on release 0.7.6 and on a debug build of this code, on macOS x86_64. A release build and other platforms were not checked, and the known issues use the smallest example of each, not every variant.
+Behaviour changes and known issues were run with made-up data on release 0.7.6 and on a debug build of this code, on macOS x86_64. A second, independent rerun of 61 behaviour and known-issue cases used an optimized x86_64 macOS build of `a7f4d72`: 58 gave output identical to 0.7.6, and the 3 that differ are the repeated-key refusal and the two scale-word controls. Apart from that rerun and the performance measurements, the checks were not repeated on an optimized build. Other platforms were not checked, and the known issues use the smallest example of each, not every variant.
 
 ---
 
