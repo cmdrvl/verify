@@ -546,6 +546,44 @@ These are on `main` and not in a release yet. Call them out in the next release 
 - **Some reported values change.** A sum of integers too large for a floating-point number to hold is now reported exactly, where it fits in an integer: for example `9007199254741001` where 0.8.0 reported `9007199254741000.0`. With a redaction key set, the marker for such a value changes too.
 - **Some rules that 0.8.0 answered are now refused.** A `sum` or `avg` refuses when a summed value, a threshold or the tolerance is a fraction-form number of magnitude 2^53 (9007199254740992) or more, because it may already have been rounded. This includes a value loaded from a `DECIMAL` or CSV column as such a number. `verify run` reports `E_BAD_CONSTRAINTS`; embedded evaluation reports `E_BAD_EXPR`. This is an interim rule until numbers are loaded exactly.
 
+#### JSON and JSON Lines text is compared as written
+
+`verify` 0.8.0 reads some JSON and JSON Lines strings as dates, times or UUIDs, so two different strings can compare equal. Its `eq` **passes** between `Infinity` in one file and `infinity` in another, between `2024-1-5` and `2024-01-05`, and between `10:00:00` and `10:00:00.000`. Now `eq`, `ne`, `in`, `unique` and `foreign_key` compare the text of such strings, except in the cases under "Still passes" below. CSV values are not changed by this.
+
+##### Some runs that 0.8.0 passed now fail or are refused
+
+- **`eq`, `in` and `foreign_key` over two spellings fail**, for example one UUID in two letter cases.
+- **A `query_zero_rows` rule now has to pass twice:** with the values read as 0.8.0 reads them, and with the values as text, where the text reading must find no violating row. This applies to every query rule in a run in which any file has such a column. As text, dates compare character by character: a rule listing rows with `d > '2024-01-31'` passes on 0.8.0 over `2024-1-5` and **now fails**, while over `2024-01-05` it still passes. Queries also read UUID keys as text, so two files no longer match on a UUID written in two letter cases. Predicate rules still match keys as 0.8.0 does.
+- **A new `E_FORMAT_DETECT` refusal:** a rule that needs the text reading is refused where the reader has to rename a key, for example keys that differ only in letter case (`v` and `V`). A file that changes between the two readings is refused with `E_IO`.
+
+##### Some runs that 0.8.0 failed or refused now pass
+
+Different text is now different:
+
+| Rule | 0.8.0 |
+|---|---|
+| `ne` between two spellings of a date in two files | `FAIL` |
+| `ne` against a date written differently in the rule | `E_SQL_ERROR` |
+| `ne` against the same UUID in another letter case | `FAIL` |
+| `unique` over `10:00:00` and `10:00:00.000` | `E_SQL_ERROR` |
+| two rules, `gte` and `ne`, over two spellings in two files | `FAIL` |
+| one rule with `ne` on a date string and a test on a number | `E_SQL_ERROR` |
+| `not` `in` with another spelling | `E_SQL_ERROR` |
+| `unique` over one UUID in two letter cases | `FAIL` |
+
+And identical text is now equal: `Infinity` `eq` its own text, `in` with a value's own spelling and `foreign_key` to the same string (each `E_SQL_ERROR` on 0.8.0), and, in a file with UUID ids, a UUID value `eq` its own text (`FAIL` on 0.8.0). **If you meant such values as dates or UUIDs, these passes are not what you want: write each value one way.**
+
+**Check this case in particular.** Two files both say `01-02-2024`, and the second also holds `02-13-2024`. 0.8.0 reads one file day first and the other month first, so the two identical values are unequal and `eq` **fails**. It **now passes**, because the text is identical. **If your two files really use different day and month orders, the same text means two different days, and this `PASS` is wrong.** `verify` does not warn you. Write dates as `YYYY-MM-DD`.
+
+##### Still passes, although the text differs
+
+0.8.0 passes these too. This lists the cases we found, not every variant.
+
+- **A predicate or aggregate rule that mixes the comparison with another kind of test** can keep 0.8.0's reading: for example `eq` together with `v >= v` across two files, or `v < other` `or` `eq`; in one file, a UUID `eq` in another letter case together with `not` `is_null`; and `max` equal to a UUID in another letter case.
+- **A `foreign_key` into a UUID key column** written in another letter case: keys are still matched as 0.8.0 matches them.
+- **A JSON date compared for equality with a CSV date column** keeps 0.8.0's reading for the whole rule, whatever else it compares. With `d` = `2024-1-5` in JSON, `d` `eq` the CSV date `2024-01-05` `and` `Infinity` `eq` `infinity` passes, and so does `d` `eq` the CSV date `2024-01-06` `or` `Infinity` `eq` `infinity`. This keeps same-day comparisons between JSON and CSV working. Workbook and Parquet date columns follow the same rule; we ran the cases here with CSV.
+- **A query that cannot run on the text** has only 0.8.0's answer: for example `a.v <> b.v OR date_part('year', a.v) < 0` over `Infinity` and `infinity`.
+
 ### Redaction (`--explicit`)
 
 Default `verify run` output is redacted: the raw key values and cell values of failing rows are replaced by deterministic ordinal refs, so a failing rule cannot print bound data into a log or a model's context. Keys become `redacted:ref:k1`, `redacted:ref:k2`, ... and cell values `redacted:ref:v1`, `redacted:ref:v2`, ... in two separate namespaces (a key and a cell holding equal bytes do not share a ref). Numbers follow first appearance over the entries that are actually printed, so `--sample-affected` cannot leak anything about unprinted rows, and rerunning the same input with the same flags gives byte-identical output. No hash of any value appears anywhere. Rule ids, severities, counts, binding names, key column names, field names, and the JSON shape are unchanged. DuckDB error text on a `SQL_ERROR` refusal (which can quote the offending cell) is withheld too. Pass `--explicit` to get the raw values back, for example `verify run c.verify.json --bind input=data.csv --json --explicit`.
