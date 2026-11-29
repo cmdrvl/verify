@@ -584,6 +584,37 @@ And identical text is now equal: `Infinity` `eq` its own text, `in` with a value
 - **A JSON date compared for equality with a CSV date column** keeps 0.8.0's reading for the whole rule, whatever else it compares. With `d` = `2024-1-5` in JSON, `d` `eq` the CSV date `2024-01-05` `and` `Infinity` `eq` `infinity` passes, and so does `d` `eq` the CSV date `2024-01-06` `or` `Infinity` `eq` `infinity`. This keeps same-day comparisons between JSON and CSV working. Workbook and Parquet date columns follow the same rule; we ran the cases here with CSV.
 - **A query that cannot run on the text** has only 0.8.0's answer: for example `a.v <> b.v OR date_part('year', a.v) < 0` over `Infinity` and `infinity`.
 
+#### CSV columns `verify` will not rely on
+
+CSV carries no types, so `verify` guesses each column's type from its contents, and some guesses lose what the file says. Where a run would pass and a rule depends on such a column, `verify` now refuses with `E_UNRELIABLE_COLUMN`. **Some runs that 0.8.0 passed are now refused.** The refusal names each column, says why and says what to change. Examples, each of which passes on 0.8.0:
+
+- **Dates that can be read as more than one day:** a rule that no date is after 31 March 2024 passes over `10/01/2024` and `11/01/2024`.
+- **Dates read as no day and month order would read them:** `15/01/24` is read as 24 January **2015**, and `infinity` beside `13/01/2024` as **1900-01-01**.
+- **Numbers with more digits than can be kept:** two different 20-digit numbers compare equal.
+- **`NaN` and `Infinity`:** columns holding only `Infinity` and `infinity` compare equal, and a query finds no difference between `NaN` and `nan`.
+- **Times finer than a microsecond:** two times that differ only past the sixth decimal place compare equal.
+
+The same applies to the number, date and time columns of a file with no header row, because they cannot be checked. A query rule depends on every loaded column, including ones it does not name. A `FAIL` is never changed.
+
+##### Known limits: dates that can still be misread
+
+The text of a column does not always show what its author meant. These four cases can still pass although a date was read wrongly. 0.8.0 passes them too.
+
+1. **One stray value turns a day/month column into month/day.** If a day/month/year column holds a value that only month/day/year can read, such as `03/15/2024`, and every other value can be read either way, the whole column is read as month/day.
+2. **And the reverse.** A value that only day/month/year can read, such as `15/03/2024`, turns such a month/day/year column into day/month.
+3. **Two-digit years get a century by a fixed rule.** `00` to `68` become 2000 to 2068 and `69` to `99` become 1969 to 1999. A maturity written `06/30/69` and meaning 2069 is read as 1969.
+4. **The same text can mean two days in two files.** Each file is read by its own values. When two files settle on different orders, `01/02/2024` is 2 January in one and 1 February in the other. If one file got its order from a stray value, comparing the two can pass when the dates meant are different.
+
+##### Known gap: date columns read as text
+
+**A date rule can pass on a column that was never read as a date. 0.8.0 does this, and the new refusal does not cover text columns.** The reader uses one date format for a whole file, and it does not recognise every format. A second date column written in another order can stay text, and so can, for example, timestamps without seconds (`01/15/2025 14:05`) and a column with an impossible date such as `02/30/2024`. A rule that orders or ranges such a column compares characters, not dates: as text, `01/15/2025` comes before `12/31/2024`, so a rule that every date is on or before `12/31/2024` **passes**. We saw this with predicate comparisons, with `min` and `max`, and with query rules that compare the column with text. In our tests, a query comparing such a column with a typed date, or with a date column, was refused with `E_SQL_ERROR`.
+
+##### What to do
+
+Write every date in a file as `YYYY-MM-DD` (timestamps as `YYYY-MM-DD hh:mm:ss`), with four digits for the year and two each for month and day, and do not mix formats within a column or a file. In our tests of the four limits and of the gap, the columns were then read as dates, and query rules and comparisons between files gave the right verdict.
+
+**One thing changes:** a predicate or aggregate rule cannot compare a column that is read as a date with a fixed value, including through `min` or `max`. In a run on one file, 0.8.0 and this version refuse such a rule with `E_SQL_ERROR`. If you have one that has been comparing a text column, rewrite it as a query rule, for example `SELECT id AS key__id FROM input WHERE d > DATE '2024-12-31'`.
+
 ### CSV columns that cannot be relied on (`E_UNRELIABLE_COLUMN`)
 
 CSV carries no types, and some typed values lose what a cell says: dates that can be read as more than one day or in no one order, numbers with more digits than can be kept exactly, `NaN` and `Infinity`, and times finer than a microsecond. Where a run would `PASS` and a rule depends on such a column (a query rule depends on every loaded column), `verify` refuses instead. The message names each column, says why and says what to do, for example writing dates as `YYYY-MM-DD`. A `FAIL` is never changed. [docs/plan.md](docs/plan.md) has the exact rule and what it cannot catch.
