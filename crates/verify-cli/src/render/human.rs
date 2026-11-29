@@ -206,7 +206,7 @@ mod tests {
             BindingReport {
                 kind: BindingKind::Relation,
                 source: "tape.csv".to_owned(),
-                content_hash: "sha256:input".to_owned(),
+                content_hash: Some("sha256:input".to_owned()),
                 input_verification: None,
             },
         );
@@ -242,7 +242,7 @@ mod tests {
             BindingReport {
                 kind: BindingKind::Relation,
                 source: "tape.csv".to_owned(),
-                content_hash: "sha256:input".to_owned(),
+                content_hash: Some("sha256:input".to_owned()),
                 input_verification: None,
             },
         );
@@ -348,7 +348,7 @@ mod tests {
             BindingReport {
                 kind: BindingKind::Relation,
                 source: "property.csv".to_owned(),
-                content_hash: "sha256:p".to_owned(),
+                content_hash: Some("sha256:p".to_owned()),
                 input_verification: None,
             },
         );
@@ -357,7 +357,7 @@ mod tests {
             BindingReport {
                 kind: BindingKind::Relation,
                 source: "tenants.csv".to_owned(),
-                content_hash: "sha256:t".to_owned(),
+                content_hash: Some("sha256:t".to_owned()),
                 input_verification: None,
             },
         );

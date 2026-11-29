@@ -220,7 +220,7 @@ fn batch_like_report(
                         .map(|declared| declared.kind)
                         .unwrap_or(BindingKind::Relation),
                     source: binding.source.clone(),
-                    content_hash: binding.content_hash.clone(),
+                    content_hash: Some(binding.content_hash.clone()),
                     input_verification: None,
                 },
             )

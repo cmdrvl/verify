@@ -20,6 +20,9 @@
 //!   key holder, unguessable without the key. An empty or short key is refused
 //!   (`E_REDACTION_KEY`), never silently downgraded to ordinal refs.
 //!
+//! Hashes of content are handled apart, by [`redact_hashes`]: default output leaves them out,
+//! or shows them as keyed markers. No ordinal ref stands in for a hash.
+//!
 //! What this is NOT: column names, binding names, rule ids, the rule's own SQL or
 //! predicate text, file paths and counts are not redacted. Equality of values inside one
 //! output is visible in both modes, and across outputs in keyed mode.
@@ -35,7 +38,10 @@ use std::ffi::OsString;
 use cmdrvl_core::redact::{self, Namespace};
 pub use cmdrvl_core::redact::{KeyError, MIN_KEY_BYTES};
 use serde_json::Value;
-use verify_core::{refusal::RefusalCode, report::VerifyReport};
+use verify_core::{
+    refusal::{Refusal, RefusalCode},
+    report::VerifyReport,
+};
 
 pub const ENV_KEY: &str = "VERIFY_REDACTION_KEY";
 const REDACTED_TEXT: &str =
@@ -152,6 +158,82 @@ pub fn redact_report(
             }
         }
     }
+}
+
+/// What a report's `constraint_hash` is a hash of.
+#[derive(Debug, Clone, Copy)]
+pub enum ConstraintHash {
+    /// The compiled constraints of `run` and the one-step command: kept as it is.
+    OfConstraints,
+    /// The claims file of `ground`, which states values: a hash of content.
+    OfClaims,
+}
+
+/// Take every unkeyed hash of content out of a report (bd-zfv). A hash of a bound file, of a
+/// locked version or of a claims file can be matched by trying the few values it may hide. With
+/// a key each becomes the keyed marker of its text, so equal hashes still compare equal;
+/// without one it is left out.
+pub fn redact_hashes(
+    report: &mut VerifyReport,
+    key: Option<&RedactionKey>,
+    constraint: ConstraintHash,
+) {
+    for binding in report.bindings.values_mut() {
+        binding.content_hash = binding
+            .content_hash
+            .take()
+            .and_then(|hash| keyed(key, &hash));
+    }
+    if let ConstraintHash::OfClaims = constraint {
+        report.constraint_hash = report
+            .constraint_hash
+            .take()
+            .and_then(|hash| keyed(key, &hash));
+    }
+    if let Some(refusal) = report.refusal.as_mut()
+        && refusal.code == RefusalCode::InputDrift
+    {
+        redact_drift(refusal, key);
+    }
+}
+
+fn keyed(key: Option<&RedactionKey>, hash: &str) -> Option<String> {
+    key.map(|key| key.marker(&Value::String(hash.to_owned())))
+}
+
+/// A drift refusal names the hash the lock expects and the hash observed: `run` in its detail
+/// and its message, `ground` in its detail.
+fn redact_drift(refusal: &mut Refusal, key: Option<&RedactionKey>) {
+    let Value::Object(detail) = &mut refusal.detail else {
+        return;
+    };
+    let mark = |hash: &Value| {
+        hash.as_str()
+            .and_then(|hash| keyed(key, hash))
+            .map(Value::String)
+    };
+    // Rebuilt rather than edited, so that the remaining fields keep their order.
+    *detail = std::mem::take(detail)
+        .into_iter()
+        .filter_map(|(name, value)| match name.as_str() {
+            "expected_hash" | "observed_hash" => mark(&value).map(|marked| (name, marked)),
+            "observed_hashes" => key.map(|_| {
+                let marked = value.as_array().into_iter().flatten().filter_map(mark);
+                (name, Value::Array(marked.collect()))
+            }),
+            _ => Some((name, value)),
+        })
+        .collect();
+    let Some(binding) = detail.get("binding").and_then(Value::as_str) else {
+        return;
+    };
+    let named = |field: &str| detail.get(field).and_then(Value::as_str);
+    refusal.message = match (named("expected_hash"), named("observed_hash")) {
+        (Some(expected), Some(observed)) => format!(
+            "binding {binding} content hash drifted: expected {expected}, observed {observed}"
+        ),
+        _ => format!("binding {binding} content hash drifted"),
+    };
 }
 
 /// Replace every value inside any object stored under a field named `key`.

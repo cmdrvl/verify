@@ -171,7 +171,7 @@ mod tests {
             execution_mode: ExecutionMode::Batch,
             outcome: Outcome::Fail,
             constraint_set_id: "loan_tape.monthly.v1".to_owned(),
-            constraint_hash: "sha256:constraint".to_owned(),
+            constraint_hash: Some("sha256:constraint".to_owned()),
             bindings: BTreeMap::new(),
             summary: Summary {
                 total_rules: 2,

@@ -522,6 +522,7 @@ fn top_level_robot_docs() -> String {
         "- A ref reveals the equality pattern inside that one output and the number of distinct values, not their content; refs are not comparable across different inputs or different `--sample-affected` runs.",
         "- Opt-in stable markers: set `VERIFY_REDACTION_KEY` (at least 16 bytes) and values become `redacted:hmac-sha256:<32 hex>` (HMAC-SHA256 of the canonical JSON value), stable across runs for the key holder. An empty or shorter key refuses with E_REDACTION_KEY (exit 2), never falling back to refs. The key is never printed, logged or written to the witness ledger.",
         "- Pass `--explicit` to include raw values, e.g. `verify run c.json --bind input=d.csv --json --explicit`.",
+        "- Hashes of content (`content_hash`, the claims-file `constraint_hash` of a `ground` report, and the hashes in an E_INPUT_DRIFT refusal) are left out by default, shown as `redacted:hmac-sha256:<32 hex>` with a key, and plain with `--explicit`. A `run` report's `constraint_hash` names the compiled constraints and is always plain.",
         "- NOT redacted either way: column, binding and rule names, rule SQL text, file paths, counts.",
         "- Use `--explicit` for local non-sensitive runs; omit it for logged, shared, or veil zero-retention workflows.",
         "",

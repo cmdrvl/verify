@@ -36,7 +36,7 @@ impl EmbeddedBinding {
         BindingReport {
             kind,
             source: self.source.clone(),
-            content_hash: self.content_hash.clone(),
+            content_hash: Some(self.content_hash.clone()),
             input_verification: None,
         }
     }
@@ -88,7 +88,7 @@ pub fn evaluate(
     let mut report = VerifyReport::new(
         ExecutionMode::Embedded,
         constraints.constraint_set_id.clone(),
-        constraint_hash,
+        constraint_hash.clone(),
     );
     report.bindings = binding_reports(constraints, bindings);
 
@@ -98,7 +98,7 @@ pub fn evaluate(
             Err(error) => {
                 return refusal_report(
                     constraints,
-                    &report.constraint_hash,
+                    &constraint_hash,
                     bindings,
                     error.with_rule(rule),
                 );

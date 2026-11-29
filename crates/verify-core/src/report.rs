@@ -16,7 +16,10 @@ pub struct VerifyReport {
     pub execution_mode: ExecutionMode,
     pub outcome: Outcome,
     pub constraint_set_id: String,
-    pub constraint_hash: String,
+    /// The hash naming what was evaluated. `ground` reports name the claims file here, so
+    /// their default output omits it or shows it keyed (bd-zfv).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraint_hash: Option<String>,
     #[serde(default)]
     pub bindings: BTreeMap<String, BindingReport>,
     pub summary: Summary,
@@ -39,7 +42,7 @@ impl VerifyReport {
             execution_mode,
             outcome: Outcome::Pass,
             constraint_set_id: constraint_set_id.into(),
-            constraint_hash: constraint_hash.into(),
+            constraint_hash: Some(constraint_hash.into()),
             bindings: BTreeMap::new(),
             summary: Summary::default(),
             policy_signals: PolicySignals::default(),
@@ -89,7 +92,10 @@ pub enum Outcome {
 pub struct BindingReport {
     pub kind: BindingKind,
     pub source: String,
-    pub content_hash: String,
+    /// A hash of the bound content. Command output omits it or shows it keyed unless
+    /// `--explicit` asks for it (bd-zfv).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
     #[serde(default)]
     pub input_verification: Option<InputVerification>,
 }
@@ -282,7 +288,7 @@ mod tests {
             BindingReport {
                 kind: BindingKind::Relation,
                 source: "tape.csv".to_owned(),
-                content_hash: "sha256:input".to_owned(),
+                content_hash: Some("sha256:input".to_owned()),
                 input_verification: Some(InputVerification {
                     status: InputVerificationStatus::Verified,
                     locks: vec!["dec.lock.json".to_owned()],
@@ -296,7 +302,7 @@ mod tests {
             execution_mode: ExecutionMode::Batch,
             outcome: Outcome::Fail,
             constraint_set_id: "loan_tape.monthly.v1".to_owned(),
-            constraint_hash: "sha256:constraint".to_owned(),
+            constraint_hash: Some("sha256:constraint".to_owned()),
             bindings,
             summary: Summary {
                 total_rules: 1,

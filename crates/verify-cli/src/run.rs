@@ -26,7 +26,7 @@ use verify_duckdb::{
 };
 use verify_engine::{Relation, SummaryEngine, portable_relation, portable_row};
 
-use crate::redact::{ENV_KEY, KeyError, MIN_KEY_BYTES, RedactionKey};
+use crate::redact::{ConstraintHash, ENV_KEY, KeyError, MIN_KEY_BYTES, RedactionKey};
 use crate::witness::{self, WitnessInput};
 
 pub const SHORTCUT_SUBCOMMAND: &str = "__shortcut__";
@@ -205,6 +205,7 @@ pub(crate) fn redact_unless_explicit(
         common.sample_affected
     };
     crate::redact::redact_report(report, key, emitted_per_rule);
+    crate::redact::redact_hashes(report, key, ConstraintHash::OfConstraints);
 }
 
 /// A set-but-unusable `VERIFY_REDACTION_KEY` is refused before any input is read. The message

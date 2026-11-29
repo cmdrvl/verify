@@ -400,6 +400,8 @@ JSON report shape (`verify.report.v1`):
 }
 ```
 
+This shows every field. Default command output omits `content_hash`, or shows it keyed, and a `ground` report treats `constraint_hash` the same way; `--explicit` prints both as above. See [Redaction](#redaction---explicit).
+
 Human output:
 
 ```text
@@ -540,6 +542,15 @@ A `DECIMAL` with more digits or a larger scale than 0.7.6 could convert made it 
 
 These are on `main` and not in a release yet. Call them out in the next release notes.
 
+#### Hashes of content leave default output
+
+- **`content_hash` is gone from default output** of `run`, the one-step command and `ground`. With `VERIFY_REDACTION_KEY` set it is shown as `redacted:hmac-sha256:<32 hex>`. `--explicit` prints the plain hash, as 0.8.0 did.
+- **So is the `constraint_hash` of a `ground` report,** which is the hash of the claims file. The `constraint_hash` of a `run` or one-step report names the compiled constraints and is unchanged.
+- **An `E_INPUT_DRIFT` refusal follows the same rule** for the expected and observed hashes. Without a key they are left out of `detail`, and a `run` message reads `binding <name> content hash drifted`.
+- **Anything that reads these fields must change.** It can pass `--explicit`, which also prints the raw values of failing rows, or set a key and compare markers. A consumer that requires a plain `ground` `constraint_hash` rejects default reports, keyed or not.
+- **`pack` 0.7.2 is such a consumer.** Checked with the released macOS x86_64 `pack` binaries on `PASS` and `FAIL` `ground` reports: 0.7.2 `seal` accepts a default report and exits 0, but `pack verify` then finds the pack `INVALID` (`SCHEMA_VIOLATION` on `constraint_hash`), with or without a key. It finds packs of `--explicit` `ground` reports and of `run` reports `OK`. `pack` 0.8.0 finds all of these `OK`. **Upgrade `pack` to 0.8.0 or later before this version of `verify`.**
+- **Code that uses the library must change where it touches these two fields:** `VerifyReport.constraint_hash` and `BindingReport.content_hash` are now `Option<String>`. Code that reads one must handle `None`, which is what a report without the field deserializes to. Code that builds either struct field by field must wrap the value in `Some(...)`. `VerifyReport::new` and `VerifyReport::refusal` take the same arguments as before, and the embedded executor still reports the hashes its caller supplies.
+
 #### `sum` and `avg` in `aggregate_compare`
 
 - **Verdicts can change, in both directions.** 0.8.0 added floating-point numbers in row order and rounded as it went, so the same rows could pass in one order and fail in another, `0.1 + 0.2` counted as greater than `0.3`, and `100.10 + 200.20 + 300.30` did not equal `600.6`. The sum is now exact, reading a decimal fraction as the number a report prints for it, and an average is compared without a rounded division.
@@ -624,6 +635,8 @@ CSV carries no types, and some typed values lose what a cell says: dates that ca
 Default `verify run` output is redacted: the raw key values and cell values of failing rows are replaced by deterministic ordinal refs, so a failing rule cannot print bound data into a log or a model's context. Keys become `redacted:ref:k1`, `redacted:ref:k2`, ... and cell values `redacted:ref:v1`, `redacted:ref:v2`, ... in two separate namespaces (a key and a cell holding equal bytes do not share a ref). Numbers follow first appearance over the entries that are actually printed, so `--sample-affected` cannot leak anything about unprinted rows, and rerunning the same input with the same flags gives byte-identical output. No hash of any value appears anywhere. Rule ids, severities, counts, binding names, key column names, field names, and the JSON shape are unchanged. DuckDB error text on a `SQL_ERROR` refusal (which can quote the offending cell) is withheld too. Pass `--explicit` to get the raw values back, for example `verify run c.verify.json --bind input=data.csv --json --explicit`.
 
 What a ref reveals: which printed entries share a value and how many distinct values there are, never the content. Refs are not comparable across runs on different inputs or with different sampling.
+
+**Hashes of content.** A hash of a bound file, of the version a lock expects, or of a `ground` claims file lets anyone who holds the report try likely contents until one matches. Default output therefore omits each of them: `bindings.<name>.content_hash`, the `constraint_hash` of a `ground` report, and the hashes in an `E_INPUT_DRIFT` refusal. No ordinal ref stands in for them. With a key set, each is shown as the marker of its text, algorithm prefix included, so someone with the key and a file can check a report: HMAC-SHA256 over the JSON string `"sha256:<hex>"`, cut to 32 hex digits. `--explicit` prints the plain hashes. The `constraint_hash` of a `run` or one-step report is the hash of the compiled constraints and is always plain. The local witness ledger records each input's path and byte count, not a hash of it.
 
 **Stable markers (opt-in).** Set `VERIFY_REDACTION_KEY` to a secret of at least 16 bytes and every key and cell value becomes `redacted:hmac-sha256:<32 hex>`: HMAC-SHA256 (RustCrypto `hmac` 0.12 with `sha2` 0.10) over the canonical JSON of the value, truncated to 128 bits. Markers are stable across runs and inputs for whoever holds the key and cannot be guessed without it. A set-but-empty or shorter key refuses with `E_REDACTION_KEY` (exit 2) before any input is read; it never falls back to ordinal refs. The key is never printed, logged or written to the witness ledger. `--explicit` ignores the key but a bad key is still refused. There is deliberately no random per-run salt: it would make default output non-reproducible.
 

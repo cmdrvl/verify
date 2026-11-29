@@ -620,7 +620,7 @@ pub fn evaluate(
             BindingReport {
                 kind: BindingKind::Relation,
                 source: document.path.clone(),
-                content_hash: document.content_hash(),
+                content_hash: Some(document.content_hash()),
                 input_verification: lock_results.and_then(|results| results.get(name).cloned()),
             },
         );

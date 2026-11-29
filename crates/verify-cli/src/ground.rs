@@ -15,7 +15,7 @@ use verify_engine::grounding::{
 };
 
 use crate::{
-    redact::RedactionKey,
+    redact::{ConstraintHash, RedactionKey},
     run::{RunCommandResult, redaction_key_refusal, report_to_result},
     witness::{self, WitnessInput},
 };
@@ -301,6 +301,7 @@ fn redact_unless_explicit_ground(
 ) {
     if !explicit {
         crate::redact::redact_report(report, key, None);
+        crate::redact::redact_hashes(report, key, ConstraintHash::OfClaims);
     }
 }
 

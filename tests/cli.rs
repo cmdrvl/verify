@@ -436,11 +436,9 @@ fn run_pass_json_produces_protocol_report() {
     assert_eq!(report["summary"]["passed_rules"], 1);
     assert_eq!(report["summary"]["failed_rules"], 0);
     assert_eq!(report["policy_signals"]["severity_band"], "CLEAN");
-    assert!(
-        report["bindings"]["input"]["content_hash"]
-            .as_str()
-            .is_some_and(|h| h.starts_with("sha256:"))
-    );
+    // Default output names the bound file but carries no hash of it (bd-zfv).
+    assert!(report["bindings"]["input"]["source"].is_string());
+    assert!(report["bindings"]["input"].get("content_hash").is_none());
 }
 
 #[test]
@@ -825,16 +823,10 @@ fn run_arity_n_json_fail_includes_affected_entries() {
     assert!(report["results"][0]["violation_count"].as_u64().unwrap() >= 1);
 
     // Both bindings should appear in the report
-    assert!(
-        report["bindings"]["property"]["content_hash"]
-            .as_str()
-            .is_some_and(|h| h.starts_with("sha256:"))
-    );
-    assert!(
-        report["bindings"]["tenants"]["content_hash"]
-            .as_str()
-            .is_some_and(|h| h.starts_with("sha256:"))
-    );
+    for name in ["property", "tenants"] {
+        assert!(report["bindings"][name]["source"].is_string(), "{report}");
+        assert!(report["bindings"][name].get("content_hash").is_none());
+    }
 }
 
 // ---------------------------------------------------------------------------

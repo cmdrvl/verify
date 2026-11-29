@@ -9,7 +9,6 @@
     "execution_mode",
     "outcome",
     "constraint_set_id",
-    "constraint_hash",
     "bindings",
     "summary",
     "policy_signals",
@@ -42,7 +41,8 @@
     },
     "constraint_hash": {
       "type": "string",
-      "pattern": "^sha256:"
+      "pattern": "^(sha256:|redacted:hmac-sha256:[0-9a-f]{32}$)",
+      "description": "The compiled constraints of a run report, always plain. In a ground report it names the claims file: default output omits it or shows it keyed, and --explicit prints it plain."
     },
     "bindings": {
       "type": "object",
@@ -78,6 +78,25 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "constraint_set_id": {
+            "const": "grounding.v1"
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "constraint_hash"
+        ],
+        "properties": {
+          "constraint_hash": {
+            "pattern": "^sha256:"
+          }
+        }
+      }
+    },
     {
       "if": {
         "properties": {
@@ -128,8 +147,7 @@
       "additionalProperties": false,
       "required": [
         "kind",
-        "source",
-        "content_hash"
+        "source"
       ],
       "properties": {
         "kind": {
@@ -141,7 +159,8 @@
         },
         "content_hash": {
           "type": "string",
-          "pattern": "^sha256:"
+          "pattern": "^(sha256:|redacted:hmac-sha256:[0-9a-f]{32}$)",
+          "description": "Default command output omits it or shows it keyed; --explicit and the embedded library print it plain."
         },
         "input_verification": {
           "oneOf": [

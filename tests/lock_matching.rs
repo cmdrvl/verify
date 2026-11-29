@@ -81,7 +81,9 @@ fn check(surface: Surface, typed: &str, locks: &[&[(&str, &str)]]) -> Value {
         );
         arguments.extend(["--lock".to_owned(), name]);
     }
-    arguments.extend(["--json".to_owned(), "--no-witness".to_owned()]);
+    // These tests read which lock entry a drift refusal names; only `--explicit` prints the
+    // plain hashes (bd-zfv; default output is tested in hash_redaction.rs).
+    arguments.extend(["--json", "--no-witness", "--explicit"].map(str::to_owned));
 
     let output = command(work).args(arguments).output().expect("verify runs");
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"))

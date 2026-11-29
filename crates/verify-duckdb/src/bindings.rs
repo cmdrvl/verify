@@ -168,7 +168,7 @@ impl LoadedBinding {
         BindingReport {
             kind: self.declared.kind,
             source: self.metadata.source.clone(),
-            content_hash: self.metadata.content_hash.clone(),
+            content_hash: Some(self.metadata.content_hash.clone()),
             input_verification: None,
         }
     }
@@ -1184,7 +1184,7 @@ mod tests {
 
         assert_eq!(report.kind, BindingKind::Relation);
         assert_eq!(report.source, path.to_string_lossy());
-        assert_eq!(report.content_hash, expected_hash);
+        assert_eq!(report.content_hash, Some(expected_hash));
         assert!(report.input_verification.is_none());
         Ok(())
     }

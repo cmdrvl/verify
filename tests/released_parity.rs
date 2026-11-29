@@ -34,6 +34,18 @@
 //! 32 hex digits; and the one witness `output_hash` as FNV-1a 64 of the report without its
 //! final newline. Both methods first reproduced the values 0.7.6 recorded.
 //!
+//! Sixty-nine cases, some of those above among them, changed when hashes of content left default
+//! output (bd-zfv): every case made without `--explicit` whose report held a binding's
+//! `content_hash`, a `ground` report's `constraint_hash` (the hash of the claims file) or a
+//! hash in an `E_INPUT_DRIFT` refusal. Without a key each is now left out, and a `run` drift
+//! message loses both; with a key each is the HMAC marker of its JSON text. Nothing else in
+//! them differs: `--explicit` cases and a `run` report's `constraint_hash` are as before. The
+//! new expectations were derived by a script outside the repository that reads only this record
+//! and applies that rule, never running verify. It first reproduced from the record 91 keyed
+//! markers (those whose raw value an `--explicit` case holds), 51 content hashes from the case
+//! files and all eight witness `output_hash` values, and it wrote a report back only after
+//! reproducing that report's recorded bytes.
+//!
 //! In witness lines `id`, `binary_hash`, `ts` and the tool version vary, so they are masked.
 //! The `id` is checked separately: it is FNV-1a 64 of the line with the `id` left empty.
 

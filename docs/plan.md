@@ -1158,7 +1158,7 @@ Minimum shape:
 | `execution_mode` | string | no | `batch` or `embedded` |
 | `outcome` | string | no | `PASS`, `FAIL`, or `REFUSAL` |
 | `constraint_set_id` | string | no | Logical identifier of the applied constraint set |
-| `constraint_hash` | string | no | Content hash of the compiled constraint artifact |
+| `constraint_hash` | string | no | Content hash of the compiled constraint artifact. In a `ground` report it is the hash of the claims file: default output omits it or shows it keyed, and `--explicit` prints it plain |
 | `bindings` | object | no | Binding identities keyed by binding name |
 | `summary` | object | no | Aggregate rule counts |
 | `policy_signals` | object | no | Narrow discrete signals for downstream policy |
@@ -1171,7 +1171,7 @@ Minimum shape:
 |-------|------|----------|-------|
 | `kind` | string | no | V0 only allows `relation` |
 | `source` | string | no | Path-like label in batch; stable executor label in embedded |
-| `content_hash` | string | no | Content hash of the bound relation input |
+| `content_hash` | string | no | Content hash of the bound relation input. Default command output omits it, or shows it as `redacted:hmac-sha256:<32 hex>` when a redaction key is set; `--explicit` and embedded evaluation print it plain |
 | `input_verification` | object | yes | Present when `--lock` verification was requested |
 
 These are the complete binding-level provenance fields in `verify.report.v1`.
@@ -1774,6 +1774,8 @@ E_INPUT_DRIFT:
     "expected_hash": "sha256:...",
     "observed_hash": "sha256:..."
   }
+  (as --explicit prints it; by default both hashes are keyed markers, or are
+  left out when no redaction key is set)
 
 E_TOO_LARGE:
   {
