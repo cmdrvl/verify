@@ -1,4 +1,4 @@
-# Release notes: draft
+# verify 0.8.0
 
 ## Before you upgrade from 0.7.6
 
@@ -115,8 +115,4 @@ Refused or reported late, though valid or detectable:
 
 ## How this was checked
 
-Behaviour changes and known issues were run with made-up data on release 0.7.6 and on a debug build of this code, on macOS x86_64. A second, independent rerun of 61 behaviour and known-issue cases used an optimized x86_64 macOS build of `a7f4d72`: 58 gave output identical to 0.7.6, and the 3 that differ are the repeated-key refusal and the two scale-word controls. Apart from that rerun and the performance measurements, the checks were not repeated on an optimized build. Other platforms were not checked, and the known issues use the smallest example of each, not every variant.
-
----
-
-*Draft note, remove before publishing: no version has been chosen. Delete this file once the text is in the release.*
+Behaviour changes and known issues were run with made-up data on release 0.7.6 and on a debug build of this code, on macOS x86_64. A reviewer re-ran the same 61 behaviour and known-issue cases, with the same script, on an optimized x86_64 macOS build of `a7f4d72`: 58 gave output identical to 0.7.6, and the 3 that differ are the repeated-key refusal and the two scale-word controls. Apart from that rerun and the performance measurements, the checks were not repeated on an optimized build. Other platforms were not checked, and the known issues use the smallest example of each, not every variant.
