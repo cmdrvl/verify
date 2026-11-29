@@ -57,6 +57,20 @@ jobs:
           cargo run --locked -p verify-cli -- doctor robot-docs
           cargo run --locked -p verify-cli -- doctor --robot-triage
 
+  wasm:
+    name: WASM library (no default features)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Check verify-core for wasm
+        run: cargo check --locked -p verify-core --lib --target wasm32-unknown-unknown --no-default-features
+      - name: Check verify-engine for wasm
+        run: cargo check --locked -p verify-engine --lib --target wasm32-unknown-unknown --no-default-features
+
   ubs:
     name: UBS (critical-only)
     runs-on: ubuntu-latest
@@ -136,7 +150,7 @@ jobs:
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [fmt, clippy, test, ubs, build]
+    needs: [fmt, clippy, test, wasm, ubs, build]
     if: always()
     steps:
       - name: Check all jobs succeeded
@@ -151,6 +165,10 @@ jobs:
           fi
           if [[ "${{ needs.test.result }}" != "success" ]]; then
             echo "Test job failed"
+            exit 1
+          fi
+          if [[ "${{ needs.wasm.result }}" != "success" ]]; then
+            echo "WASM library job failed"
             exit 1
           fi
           if [[ "${{ needs.ubs.result }}" != "success" ]]; then
