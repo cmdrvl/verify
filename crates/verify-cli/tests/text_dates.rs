@@ -470,6 +470,23 @@ fn what_the_message_says_to_do_works() {
             verdict(&[("input", &after)], &strict),
             "FAIL",
         ),
+        // The same advice for times of day, which do not sort as text with AM and PM.
+        (
+            "AM and PM times".into(),
+            verdict(
+                &[("input", &column(&["2:05 PM", "9:30 AM", ""]))],
+                &unique(),
+            ),
+            REFUSED,
+        ),
+        (
+            "24-hour times".into(),
+            verdict(
+                &[("input", &column(&["14:05:00", "09:30:00", ""]))],
+                &unique(),
+            ),
+            "PASS",
+        ),
     ]);
 }
 
@@ -547,6 +564,22 @@ fn date_shapes_are_recognised_and_other_text_is_not() {
         "due: 01/15/2025",
         "Date of issue: 15 Jan 2025",
         "(01/15/2025)",
+        // found missed on an independent list of shapes
+        "2024W101",
+        "2024M03",
+        "+012024-03-04",
+        "03042024",
+        "04032024",
+        "12:30 PM",
+        "12:30:00 PM",
+        "12:30:00-05:00",
+        "Q1 FY2024",
+        "H1 FY2024",
+        "Period 03 FY2024",
+        "FY2023/24",
+        "2024-03-01–2024-03-31",
+        "2024-03-04/2024-03-10",
+        "04-MAR-2024 12.30.00 -05:00",
     ];
     const OTHERS: &[&str] = &[
         "1.2.3",
@@ -582,6 +615,18 @@ fn date_shapes_are_recognised_and_other_text_is_not() {
         "Apt 4B",
         "5 May contain nuts and other listed things",
         "see the note dated 01/15/2025 for the full history",
+        // Left out on purpose: they cannot be told from ordinary numbers, codes or
+        // citations. Two-digit 24-hour times also sort as text in time order.
+        "12:30:00",
+        "12:30:00.123",
+        "12:34",
+        "16:9",
+        "1230",
+        "123000",
+        "040324",
+        "2024-064",
+        "2024064",
+        "2024.03",
     ];
     let shapes: Vec<&str> = DATES.iter().chain(OTHERS).copied().collect();
     let quote = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
