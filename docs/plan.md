@@ -1071,9 +1071,36 @@ rule that reads such a column.
 Known limits: a column that mixes two orders, with a value only one of them
 reads, is read wholly in that order and passes; a two-digit year is placed in a
 century by the rule above, whatever was meant; and two files that force
-different orders each pass, although one text then means two days. Where one
-file needs two date formats, the reader leaves a column as text, and this
-refusal does not apply to text columns: a rule orders them as text.
+different orders each pass, although one text then means two days.
+
+A column the reader leaves as text is compared character by character. One empty
+cell is enough to leave it so, because an empty cell is the empty string. Such a
+column is exempt from what follows if it has a non-empty cell and all of them
+have one same fixed-width year-first shape, so that its text order is its date
+order: `9999-99-99`, `9999/99/99`, `9999.99.99`, `99999999`, `9999-99` or
+`9999/99`, or one of the first three followed by a space or `T` and `99:99` or
+`99:99:99` with an optional fraction of one width and an optional `Z` (each `9` a
+digit; month, day, hour, minute and second in range; no offset). Otherwise:
+
+- **It is unreliable for any use if it looks like dates or times**
+  (`text_date`): some cell is written as a date in a known layout, that is,
+  numbers in a date order, a month name beside a day or a year, a quarter, half,
+  fiscal year or period, a week, a range of two year-first dates, or a time of
+  day with AM or PM or with seconds and an offset. The cell must be mostly the
+  date: at most three words before it and two after, besides time words, and not
+  glued to other letters or digits. Eight digits alone count only if every
+  digits-only cell of the column is such a date.
+- **It is unreliable to order** (`text_order`), whatever it holds: a PASS of a
+  `predicate` that names it in `lt`, `lte`, `gt` or `gte`, or of an
+  `aggregate_compare` `min` or `max` over it, depends on its order. A query's
+  SQL is not examined.
+
+Both refuse only a PASS, by the rule above. The list of layouts cannot be
+complete: bare years, serial and epoch numbers, six-digit dates, day-of-year
+dates such as `2024-064`, `2024.03`, compact and 24-hour times are left out. An
+open gap: the exemption does not look at the other side of a comparison, so an
+exempt column ordered against a date written another way, such as `31/12/2024`,
+can still pass a false rule.
 
 ### Rule identity and determinism
 
@@ -1792,7 +1819,7 @@ E_UNRELIABLE_COLUMN:
         "rule_id": "MATURITY_AFTER_ORIGINATION",
         "binding": "input",
         "column": "maturity_date",
-        "reason": "ambiguous_date | unreadable_date | non_finite_number | inexact_number | fine_time | unchecked_column"
+        "reason": "ambiguous_date | unreadable_date | non_finite_number | inexact_number | fine_time | unchecked_column | text_date | text_order"
       }
     ]
   }

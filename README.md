@@ -419,7 +419,7 @@ When a failing rule has many localized rows, `--sample-affected <N>` limits the 
 
 ### Known issue: CSV date columns that load as text
 
-**A false date rule can `PASS`.** A CSV column with one impossible date (`01/15/2025` and `02/30/2024`) loads as text, and so does a column of timestamps without seconds (`01/15/2025 10:00` and `03/01/2024 11:00`). Its values are then compared as text, where `01/15/2025` comes before `12/31/2024`. A `query_zero_rows` rule listing the rows after `'12/31/2024'` (for the timestamps, `'12/31/2024 23:59'`) finds none and passes, although one row is in 2025. Released 0.7.6 does the same. Only `query_zero_rows` rules were run for this.
+A CSV column the reader cannot type stays text, and text is compared character by character: `01/15/2025` comes before `12/31/2024`. **One empty cell is enough.** Released 0.7.6 and 0.8.0 pass false rules over such columns. On `main`, many of these passes are now refused with `E_UNRELIABLE_COLUMN`, but **some false rules still `PASS`**: see [CSV columns held as text](#csv-columns-held-as-text) under the changes since 0.8.0.
 
 ### Excel inputs (`.xlsx`, `.xlsm`, `.xls`)
 
@@ -616,19 +616,38 @@ The text of a column does not always show what its author meant. These four case
 3. **Two-digit years get a century by a fixed rule.** `00` to `68` become 2000 to 2068 and `69` to `99` become 1969 to 1999. A maturity written `06/30/69` and meaning 2069 is read as 1969.
 4. **The same text can mean two days in two files.** Each file is read by its own values. When two files settle on different orders, `01/02/2024` is 2 January in one and 1 February in the other. If one file got its order from a stray value, comparing the two can pass when the dates meant are different.
 
-##### Known gap: date columns read as text
+#### CSV columns held as text
 
-**A date rule can pass on a column that was never read as a date. 0.8.0 does this, and the new refusal does not cover text columns.** The reader uses one date format for a whole file, and it does not recognise every format. A second date column written in another order can stay text, and so can, for example, timestamps without seconds (`01/15/2025 14:05`) and a column with an impossible date such as `02/30/2024`. A rule that orders or ranges such a column compares characters, not dates: as text, `01/15/2025` comes before `12/31/2024`, so a rule that every date is on or before `12/31/2024` **passes**. We saw this with predicate comparisons, with `min` and `max`, and with query rules that compare the column with text. In our tests, a query comparing such a column with a typed date, or with a date column, was refused with `E_SQL_ERROR`.
+A column the reader cannot type stays text, and text is compared character by character: `01/15/2025` comes before `12/31/2024`, so on 0.8.0 a rule that every date is on or before `12/31/2024` **passes** over 15 January 2025. The most ordinary cause is **one empty cell**, for example a loan with no maturity date: it keeps even a `YYYY-MM-DD` column as text. Other causes include slash timestamps with seconds (`01/15/2025 10:00:00`), timestamps without seconds, AM and PM times, a second date format in the same file, `N/A`, an impossible date and month names.
+
+Where a run would pass, `verify` now refuses with `E_UNRELIABLE_COLUMN` in two cases. **Some runs that 0.8.0 passed are now refused.**
+
+- **A text column that looks like dates or times** cannot be relied on by any rule that reads it, and, because a query can read any loaded column, by any query rule in the run (`text_date`). "Looks like" means that some cell is written as a date in a layout `verify` knows: numbers in a date order, a month name with a day or a year, a quarter or fiscal period, a week, a range of two dates, or a time of day with AM or PM or an offset. A cell that is mostly other text, or a date inside a code such as `LOAN-2025-01-15`, does not count. A column of version numbers or model numbers is refused too if one cell is written like a date.
+- **A predicate `lt`, `lte`, `gt` or `gte`, or an aggregate `min` or `max`, over any other text column** is refused as well (`text_order`), whether or not it looks like dates. That includes codes such as `A010`, and number columns that stay text because of an empty cell. `eq`, `ne`, `in` and `unique` over such a column are not affected, and neither are query rules.
+
+**The exception:** a column whose non-empty cells all have the one same fixed-width year-first shape, such as `YYYY-MM-DD`, `YYYY-MM-DD hh:mm:ss`, `YYYY/MM/DD`, `YYYYMMDD` or `YYYY-MM`, is refused by neither, because its text order is its date order. The same rules apply to Excel worksheets, which are loaded the same way.
+
+##### Still passes, although the rule is false
+
+0.8.0 passes these too.
+
+- **An excepted column compared with a date written another way.** This is a gap in the exception, still open. Over an ISO column with an empty cell that holds `2025-01-15`, "on or before `31/12/2024`" and "on or before `Dec 31 2024`" **pass**, in predicates and through `max`. Over a year-month column holding `2024-03` and `2025-06`, "every value on or after `01/2025`" passes. **Write the other side of the comparison in the column's own shape.**
+- **The same day spelled another way:** over that ISO column, `ne`, `not` `in` or a query for `d = '01/15/2025'` finds no match for `2025-01-15`.
+- **A date layout `verify` does not recognise.** It cannot know every one. Left out on purpose, because ordinary data looks the same: bare years, serial and epoch numbers, six-digit dates such as `150125`, `2024-064` (day of the year), `2024.03`, compact times, and 24-hour times. Over such a column, query rules, `ne`, `in`, `unique`, `eq`, `foreign_key` and `not_null` are not refused: with an empty cell, a query listing six-digit dates after `'311224'` finds none over 15 January 2025. Only predicate ordering, `min` and `max` are refused whatever the layout.
+- **A query rule over a text column that is not refused** compares characters. How a query orders text is not examined.
 
 ##### What to do
 
-Write every date in a file as `YYYY-MM-DD` (timestamps as `YYYY-MM-DD hh:mm:ss`), with four digits for the year and two each for month and day, and do not mix formats within a column or a file. In our tests of the four limits and of the gap, the columns were then read as dates, and query rules and comparisons between files gave the right verdict.
+Write every date as `YYYY-MM-DD` (timestamps as `YYYY-MM-DD hh:mm:ss`), with four digits for the year and two each for month and day, one shape through the column, and **leave a missing date empty** rather than writing `N/A`. Write times of day as 24-hour `HH:MM:SS`. What a rule can then do depends on whether the column has an empty cell:
 
-**One thing changes:** a predicate or aggregate rule cannot compare a column that is read as a date with a fixed value, including through `min` or `max`. In a run on one file, 0.8.0 and this version refuse such a rule with `E_SQL_ERROR`. If you have one that has been comparing a text column, rewrite it as a query rule, for example `SELECT id AS key__id FROM input WHERE d > DATE '2024-12-31'`.
+- **With no empty cell** the column is read as dates, and query rules and comparisons between files compare dates. A predicate or aggregate rule cannot compare it with a fixed value, including through `min` or `max`: in a run on one file, 0.8.0 and this version refuse that with `E_SQL_ERROR`. Use a query rule, for example `SELECT id AS key__id FROM input WHERE d > DATE '2024-12-31'`.
+- **With an empty cell** the column stays text. Predicates, `min`, `max` and query rules then work when the value they compare with is written in the same shape, for example `SELECT id AS key__id FROM input WHERE d > '2024-12-31'`. The `DATE '...'` form is refused with `E_SQL_ERROR`. An empty cell is an empty string, not null: it sorts before every date, and `d IS NULL` does not find it.
+
+To order other text, such as zero-padded codes, use a query rule.
 
 ### CSV columns that cannot be relied on (`E_UNRELIABLE_COLUMN`)
 
-CSV carries no types, and some typed values lose what a cell says: dates that can be read as more than one day or in no one order, numbers with more digits than can be kept exactly, `NaN` and `Infinity`, and times finer than a microsecond. Where a run would `PASS` and a rule depends on such a column (a query rule depends on every loaded column), `verify` refuses instead. The message names each column, says why and says what to do, for example writing dates as `YYYY-MM-DD`. A `FAIL` is never changed. [docs/plan.md](docs/plan.md) has the exact rule and what it cannot catch.
+CSV carries no types, and some typed values lose what a cell says: dates that can be read as more than one day or in no one order, numbers with more digits than can be kept exactly, `NaN` and `Infinity`, and times finer than a microsecond. A column left as text loses the order of what it says: it is refused where it looks like dates, and wherever a predicate, `min` or `max` orders it, unless every cell has one fixed-width year-first shape. Where a run would `PASS` and a rule depends on such a column (a query rule depends on every loaded column), `verify` refuses instead. The message names each column, says why and says what to do, for example writing dates as `YYYY-MM-DD`. A `FAIL` is never changed. [docs/plan.md](docs/plan.md) has the exact rule, and [CSV columns held as text](#csv-columns-held-as-text) lists false rules that still pass.
 
 ### Redaction (`--explicit`)
 
