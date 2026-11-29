@@ -127,13 +127,19 @@ pub struct LoadedBinding {
     relation_name: String,
     columns: Vec<BindingColumn>,
     metadata: BindingMetadata,
-    /// CSV columns whose typed values cannot be relied on, and why (bd-qgt).
+    /// CSV columns whose values cannot be relied on, and why (bd-qgt, bd-bap).
     lossy_columns: BTreeMap<String, ColumnDoubt>,
+    /// CSV text columns whose text order may not be the order meant (bd-bap).
+    unordered_columns: BTreeSet<String>,
 }
 
 impl LoadedBinding {
     pub fn lossy_columns(&self) -> &BTreeMap<String, ColumnDoubt> {
         &self.lossy_columns
+    }
+
+    pub fn unordered_columns(&self) -> &BTreeSet<String> {
+        &self.unordered_columns
     }
 
     pub fn declared(&self) -> &Binding {
@@ -228,6 +234,7 @@ impl BindingRegistry {
                     row_count,
                 },
                 lossy_columns: BTreeMap::new(),
+                unordered_columns: BTreeSet::new(),
             };
             bindings.insert(relation_name, loaded);
         }
@@ -615,15 +622,20 @@ fn load_single_binding(
         });
     }
 
-    let lossy_columns = if matches!(format, BindingFormat::Csv | BindingFormat::Xlsx) {
-        let as_text = format!(
-            "read_csv_auto('{}', nullstr='{CSV_NULL_SENTINEL}', all_varchar=true, header=true)",
-            sql_string_literal(load_path)
-        );
-        crate::lossy_csv::lossy_columns(connection, &declared.name, &as_text, &columns)
-    } else {
-        BTreeMap::new()
-    };
+    let (lossy_columns, unordered_columns) =
+        if matches!(format, BindingFormat::Csv | BindingFormat::Xlsx) {
+            let as_text = format!(
+                "read_csv_auto('{}', nullstr='{CSV_NULL_SENTINEL}', all_varchar=true, header=true)",
+                sql_string_literal(load_path)
+            );
+            let mut lossy =
+                crate::lossy_csv::lossy_columns(connection, &declared.name, &as_text, &columns);
+            let text = crate::lossy_csv::text_columns(connection, &declared.name, &columns);
+            lossy.extend(text.doubted);
+            (lossy, text.unordered)
+        } else {
+            (BTreeMap::new(), BTreeSet::new())
+        };
 
     let content_hash = file_sha256(&path, &declared.name)?;
     // The report names the bytes of the typed reading, so the second must be of the same.
@@ -636,6 +648,7 @@ fn load_single_binding(
     }
     Ok(LoadedBinding {
         lossy_columns,
+        unordered_columns,
         relation_name: declared.name.clone(),
         declared,
         source_path: path.clone(),

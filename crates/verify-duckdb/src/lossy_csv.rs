@@ -1,4 +1,4 @@
-//! CSV columns whose typed values cannot be relied on (bd-qgt).
+//! CSV columns whose values cannot be relied on (bd-qgt, bd-bap).
 //!
 //! DuckDB types each CSV column from its contents, and some typed values lose what the file
 //! says: a number a double cannot hold, a date column that can be read two ways or in no
@@ -6,10 +6,17 @@
 //! `NaN`, a time fraction past microseconds. Different cells can then compare equal, or in
 //! another order.
 //!
+//! A column the reader keeps as text is compared character by character. Where it looks
+//! like dates ([`crate::date_shape`]) it cannot be relied on for any use. Where a rule
+//! orders it, a predicate `lt`, `lte`, `gt` or `gte` or an aggregate `min` or `max`, it
+//! cannot be relied on for that, whatever it holds. A column whose cells all share one
+//! fixed-width year-first shape is exempt from both: its text order is its date order.
+//!
 //! The scoped refusal: a PASS that depends on such a column is not given. A predicate or
 //! portable rule depends on the columns it reads, keys included. A query depends on every
-//! loaded column, because SQL can read any loaded table. Nothing else changes: FAILs and
-//! refusals stand, and no value is read differently.
+//! loaded column, because SQL can read any loaded table; how a query orders text is not
+//! looked into. Nothing else changes: FAILs and refusals stand, and no value is read
+//! differently.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,10 +29,11 @@ use verify_core::constraint::{
 use crate::{
     BindingColumn, BindingRegistry,
     date_order::{DateColumn, DateProblem},
+    date_shape::TextColumn,
     quote_identifier,
 };
 
-/// Why a column's typed values cannot be relied on.
+/// Why a column's values cannot be relied on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnDoubt {
     AmbiguousDate,
@@ -35,6 +43,10 @@ pub enum ColumnDoubt {
     FineTime,
     /// The text of the file could not be lined up with the typed reading.
     Unchecked,
+    /// Held as text, with values that look like dates.
+    TextDate,
+    /// Held as text, and ordered by a rule.
+    TextOrder,
 }
 
 impl ColumnDoubt {
@@ -47,6 +59,8 @@ impl ColumnDoubt {
             Self::InexactNumber => "inexact_number",
             Self::FineTime => "fine_time",
             Self::Unchecked => "unchecked_column",
+            Self::TextDate => "text_date",
+            Self::TextOrder => "text_order",
         }
     }
 
@@ -62,11 +76,19 @@ impl ColumnDoubt {
             Self::InexactNumber => "holds a number with more digits than can be kept exactly",
             Self::FineTime => "holds a time finer than a microsecond",
             Self::Unchecked => "could not be checked against the file's text",
+            Self::TextDate => {
+                "is held as text and has values that look like dates, so rules compare \
+                 characters, not days"
+            }
+            Self::TextOrder => {
+                "is held as text, so ordering it compares characters, not numbers or dates"
+            }
         }
     }
 
     /// What the user can do. Each is a change that keeps the column the same kind of data:
-    /// quoting a number changes nothing, and an empty cell turns a column into text.
+    /// quoting a number changes nothing, and an empty cell turns a column into text (which
+    /// is why a text column of dates must be in the exempt shape).
     pub const fn fix(self) -> &'static str {
         match self {
             Self::AmbiguousDate => "write dates as YYYY-MM-DD",
@@ -78,8 +100,90 @@ impl ColumnDoubt {
             }
             Self::FineTime => "keep at most six digits after the seconds",
             Self::Unchecked => "give the file one header row that names every column",
+            Self::TextDate => {
+                "write every date as YYYY-MM-DD, in one shape through the column, and leave a \
+                 missing one empty"
+            }
+            Self::TextOrder => {
+                "fill every cell with a number, or write every date as YYYY-MM-DD and leave a \
+                 missing one empty; or compare the column without ordering it"
+            }
         }
     }
+}
+
+/// What the text columns of a CSV relation allow.
+#[derive(Debug, Default)]
+pub(crate) struct TextColumns {
+    /// Columns no rule can rely on: they look like dates.
+    pub(crate) doubted: BTreeMap<String, ColumnDoubt>,
+    /// Columns whose text order may not be the order meant.
+    pub(crate) unordered: BTreeSet<String>,
+}
+
+/// Judges every column the typed reading holds as text. Where the cells cannot be read, no
+/// text column is trusted.
+pub(crate) fn text_columns(
+    connection: &Connection,
+    relation_name: &str,
+    columns: &[BindingColumn],
+) -> TextColumns {
+    let text: Vec<&BindingColumn> = columns
+        .iter()
+        .filter(|column| column.data_type == "VARCHAR")
+        .collect();
+    if text.is_empty() {
+        return TextColumns::default();
+    }
+    let Ok(seen) = see_text(connection, relation_name, &text) else {
+        return TextColumns {
+            doubted: text
+                .iter()
+                .map(|column| (column.name.clone(), ColumnDoubt::Unchecked))
+                .collect(),
+            unordered: text.iter().map(|column| column.name.clone()).collect(),
+        };
+    };
+    let mut found = TextColumns::default();
+    for (column, cells) in text.iter().zip(seen) {
+        if cells.ordered_as_dates() {
+            continue;
+        }
+        found.unordered.insert(column.name.clone());
+        if cells.looks_like_dates() {
+            found
+                .doubted
+                .insert(column.name.clone(), ColumnDoubt::TextDate);
+        }
+    }
+    found
+}
+
+fn see_text(
+    connection: &Connection,
+    relation_name: &str,
+    text: &[&BindingColumn],
+) -> duckdb::Result<Vec<TextColumn>> {
+    let selected = text
+        .iter()
+        .map(|column| quote_identifier(&column.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut statement = connection.prepare(&format!(
+        "SELECT {selected} FROM {}",
+        quote_identifier(relation_name)
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut seen = vec![TextColumn::default(); text.len()];
+    while let Some(row) = rows.next()? {
+        for (position, column) in seen.iter_mut().enumerate() {
+            let cell: Option<String> = row.get(position)?;
+            if let Some(cell) = cell {
+                column.see(&cell);
+            }
+        }
+    }
+    Ok(seen)
 }
 
 /// The columns of a freshly loaded CSV relation whose typed values may lose what the file
@@ -242,25 +346,20 @@ fn decimal(text: &str) -> Option<(bool, String, i64)> {
     Some((negative, digits, power))
 }
 
-/// The flagged columns a PASS of `rule` would depend on, as `(binding, column)`.
+/// The columns a PASS of `rule` cannot rely on, as `(binding, column)`, and why.
 pub fn lossy_reads(
     rule: &Rule,
     declared: &[Binding],
     registry: &BindingRegistry,
-) -> BTreeSet<(String, String)> {
-    let flagged = |binding: &str, column: &str| {
-        registry
-            .get(binding)
-            .is_some_and(|loaded| loaded.lossy_columns().contains_key(column))
-    };
+) -> BTreeMap<(String, String), ColumnDoubt> {
     if matches!(rule.check, Check::QueryZeroRows { .. }) {
         return registry
             .iter()
             .flat_map(|(name, loaded)| {
                 loaded
                     .lossy_columns()
-                    .keys()
-                    .map(|column| (name.to_owned(), column.clone()))
+                    .iter()
+                    .map(|(column, doubt)| ((name.to_owned(), column.clone()), *doubt))
             })
             .collect();
     }
@@ -276,8 +375,83 @@ pub fn lossy_reads(
             );
         }
     }
-    reads.retain(|(binding, column)| flagged(binding, column));
-    reads
+    let mut doubted: BTreeMap<(String, String), ColumnDoubt> = reads
+        .into_iter()
+        .filter_map(|(binding, column)| {
+            let doubt = *registry.get(&binding)?.lossy_columns().get(&column)?;
+            Some(((binding, column), doubt))
+        })
+        .collect();
+    // Ordering asks more of a column than reading it does. A reason that holds for any use
+    // is the one given.
+    for (binding, column) in columns_ordered(&rule.check) {
+        if registry
+            .get(&binding)
+            .is_some_and(|loaded| loaded.unordered_columns().contains(&column))
+        {
+            doubted
+                .entry((binding, column))
+                .or_insert(ColumnDoubt::TextOrder);
+        }
+    }
+    doubted
+}
+
+/// The columns a predicate or aggregate rule puts in order. A query's SQL is not read.
+fn columns_ordered(check: &Check) -> BTreeSet<(String, String)> {
+    let mut ordered = BTreeSet::new();
+    match check {
+        Check::AggregateCompare {
+            binding, aggregate, ..
+        } => {
+            ordered.extend(
+                [&aggregate.min, &aggregate.max]
+                    .into_iter()
+                    .flatten()
+                    .map(|column| (binding.clone(), column.clone())),
+            );
+        }
+        Check::Predicate { binding, expr } => predicate_orders(binding, expr, &mut ordered),
+        Check::Unique { .. }
+        | Check::NotNull { .. }
+        | Check::ForeignKey { .. }
+        | Check::RowCount { .. }
+        | Check::QueryZeroRows { .. } => {}
+    }
+    ordered
+}
+
+fn predicate_orders(
+    anchor: &str,
+    expression: &PredicateExpression,
+    ordered: &mut BTreeSet<(String, String)>,
+) {
+    match expression {
+        PredicateExpression::Gt { gt: operands }
+        | PredicateExpression::Gte { gte: operands }
+        | PredicateExpression::Lt { lt: operands }
+        | PredicateExpression::Lte { lte: operands } => {
+            for operand in operands {
+                if let PredicateOperand::Column(column) = operand {
+                    let binding = column.binding.as_deref().unwrap_or(anchor);
+                    ordered.insert((binding.to_owned(), column.column.clone()));
+                }
+            }
+        }
+        PredicateExpression::And { and: expressions }
+        | PredicateExpression::Or { or: expressions } => {
+            for expression in expressions {
+                predicate_orders(anchor, expression, ordered);
+            }
+        }
+        PredicateExpression::Not { not } => predicate_orders(anchor, not, ordered),
+        PredicateExpression::Eq { .. }
+        | PredicateExpression::Ne { .. }
+        | PredicateExpression::In { .. }
+        | PredicateExpression::Column(_)
+        | PredicateExpression::IsNull { .. }
+        | PredicateExpression::IsBlank { .. } => {}
+    }
 }
 
 /// The columns a predicate or portable rule names. A row count reads no value.

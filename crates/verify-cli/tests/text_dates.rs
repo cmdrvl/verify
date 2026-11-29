@@ -141,7 +141,9 @@ fn sql(text: &str) -> (&'static str, Value) {
 }
 
 fn none_where(condition: &str) -> (&'static str, Value) {
-    sql(&format!("SELECT id AS key__id FROM input WHERE {condition}"))
+    sql(&format!(
+        "SELECT id AS key__id FROM input WHERE {condition}"
+    ))
 }
 
 /// The shapes that load as text. Each rule is false of the dates meant, and passed before.
@@ -199,14 +201,32 @@ fn every_rule_kind_that_reads_date_like_text_refuses() {
     let late = "SELECT id AS key__id FROM input WHERE d > '12/31/2024'";
     let cast = "TRY_CAST(d AS DATE) > DATE '2024-12-31'";
     let one = |text: &str, rule: (&str, Value)| verdict(&[("input", text)], &rule);
-    let both =
-        |rule: (&str, Value)| verdict(&[("input", us), ("other", us)], &rule);
+    let both = |rule: (&str, Value)| verdict(&[("input", us), ("other", us)], &rule);
     assert_all(vec![
-        ("predicate <=".into(), one(&gap, pred(json!({ "lte": [d(), "12/31/2024"] }))), REFUSED),
-        ("max".into(), one(&gap, aggregate("max", "lte", "12/31/2024")), REFUSED),
-        ("not in".into(), one(&gap, pred(json!({ "not": { "in": [d(), ["2025-01-15"]] } }))), REFUSED),
+        (
+            "predicate <=".into(),
+            one(&gap, pred(json!({ "lte": [d(), "12/31/2024"] }))),
+            REFUSED,
+        ),
+        (
+            "max".into(),
+            one(&gap, aggregate("max", "lte", "12/31/2024")),
+            REFUSED,
+        ),
+        (
+            "not in".into(),
+            one(
+                &gap,
+                pred(json!({ "not": { "in": [d(), ["2025-01-15"]] } })),
+            ),
+            REFUSED,
+        ),
         ("unique".into(), one(&spellings, unique()), REFUSED),
-        ("not_null over N/A".into(), one(&placeholder, not_null()), REFUSED),
+        (
+            "not_null over N/A".into(),
+            one(&placeholder, not_null()),
+            REFUSED,
+        ),
         ("eq across files".into(), both(across), REFUSED),
         ("foreign_key".into(), both(foreign), REFUSED),
         ("query comparing text".into(), one(&gap, sql(late)), REFUSED),
@@ -224,9 +244,24 @@ fn a_fixed_width_year_first_column_is_exempt() {
         ("YYYY/MM/DD", "2024/03/13", "2025/01/15", "2030/01/01"),
         ("YYYYMMDD", "20240313", "20250115", "20300101"),
         ("YYYY-MM", "2024-03", "2025-01", "2030-01"),
-        ("to the minute", "2024-03-13 11:00", "2025-01-15 10:00", "2030-01-01 00:00"),
-        ("to the second", "2024-03-13 11:00:00", "2025-01-15 10:00:00", "2030-01-01 00:00:00"),
-        ("T and Z", "2024-03-13T11:00:00Z", "2025-01-15T10:00:00Z", "2030-01-01T00:00:00Z"),
+        (
+            "to the minute",
+            "2024-03-13 11:00",
+            "2025-01-15 10:00",
+            "2030-01-01 00:00",
+        ),
+        (
+            "to the second",
+            "2024-03-13 11:00:00",
+            "2025-01-15 10:00:00",
+            "2030-01-01 00:00:00",
+        ),
+        (
+            "T and Z",
+            "2024-03-13T11:00:00Z",
+            "2025-01-15T10:00:00Z",
+            "2030-01-01T00:00:00Z",
+        ),
     ];
     let mut cases = Vec::new();
     for (name, earlier, later, cutoff) in shapes {
@@ -252,7 +287,10 @@ fn near_year_first_columns_are_not_exempt() {
         ("two widths", &["2024-03-13", "2025-01-15 10:00", ""]),
         ("two separators", &["2024-03-13", "2025/01/15", ""]),
         ("day before month", &["2025-31-01", "2024-13-03", ""]),
-        ("offsets", &["2025-01-15T10:00:00+01:00", "2025-01-15T09:30:00-05:00", ""]),
+        (
+            "offsets",
+            &["2025-01-15T10:00:00+01:00", "2025-01-15T09:30:00-05:00", ""],
+        ),
         ("a placeholder", &["2024-03-13", "TBD", ""]),
         ("leading space", &[" 2025-01-15", "2024-03-13", ""]),
     ];
@@ -281,9 +319,15 @@ fn ordering_a_text_column_refuses() {
         ("gt", pred(json!({ "gt": [d(), "A0"] }))),
         ("gte", pred(json!({ "gte": [d(), "A0"] }))),
         ("under not", pred(json!({ "not": { "gt": [d(), "A9"] } }))),
-        ("column to column", pred(json!({ "lt": [d(), { "column": "e" }] }))),
+        (
+            "column to column",
+            pred(json!({ "lt": [d(), { "column": "e" }] })),
+        ),
         ("literal first", pred(json!({ "gte": ["A9", d()] }))),
-        ("inside and", pred(json!({ "and": [{ "ne": [d(), "x"] }, { "lt": [d(), "A9"] }] }))),
+        (
+            "inside and",
+            pred(json!({ "and": [{ "ne": [d(), "x"] }, { "lt": [d(), "A9"] }] })),
+        ),
         ("min", aggregate("min", "gte", "A0")),
         ("max", aggregate("max", "lte", "A9")),
     ];
@@ -396,7 +440,11 @@ fn the_refusal_says_why_and_what_to_do_without_showing_cells() {
             )
         })
         .collect();
-    assert_eq!(reasons, [("when", "text_date"), ("code", "text_order")], "{said}");
+    assert_eq!(
+        reasons,
+        [("when", "text_date"), ("code", "text_order")],
+        "{said}"
+    );
 }
 
 /// The advice in the message leads to a PASS, and the same advice finds a late date.
@@ -407,9 +455,21 @@ fn what_the_message_says_to_do_works() {
     let rule = pred(json!({ "lte": [d(), "2025-12-31"] }));
     let strict = pred(json!({ "lte": [d(), "2024-12-31"] }));
     assert_all(vec![
-        ("as written".into(), verdict(&[("input", &before)], &rule), REFUSED),
-        ("rewritten".into(), verdict(&[("input", &after)], &rule), "PASS"),
-        ("a late date".into(), verdict(&[("input", &after)], &strict), "FAIL"),
+        (
+            "as written".into(),
+            verdict(&[("input", &before)], &rule),
+            REFUSED,
+        ),
+        (
+            "rewritten".into(),
+            verdict(&[("input", &after)], &rule),
+            "PASS",
+        ),
+        (
+            "a late date".into(),
+            verdict(&[("input", &after)], &strict),
+            "FAIL",
+        ),
     ]);
 }
 
@@ -419,30 +479,107 @@ fn what_the_message_says_to_do_works() {
 fn date_shapes_are_recognised_and_other_text_is_not() {
     const DATES: &[&str] = &[
         // numbers
-        "01/15/2025", "1/5/25", "15.01.2025", "15.01.25", "01-15-2025", "2025.1.5",
-        "01 / 15 / 2025", "01 15 2025", "2025-01-15", "20250115", "20250115103000",
-        "2025-01-15T10:00:00Z", "20250115T103000Z", "01/15/2025 2:05:07 PM EST",
-        "01/15/2025 10:00:00 +01:00", "01/15/2025*", "00/00/0000", "99991231",
+        "01/15/2025",
+        "1/5/25",
+        "15.01.2025",
+        "15.01.25",
+        "01-15-2025",
+        "2025.1.5",
+        "01 / 15 / 2025",
+        "01 15 2025",
+        "2025-01-15",
+        "20250115",
+        "20250115103000",
+        "2025-01-15T10:00:00Z",
+        "20250115T103000Z",
+        "01/15/2025 2:05:07 PM EST",
+        "01/15/2025 10:00:00 +01:00",
+        "01/15/2025*",
+        "00/00/0000",
+        "99991231",
         // month and year, periods, weeks
-        "01/2025", "1-2025", "2025-01", "2025/1", "Q1 2025", "2025Q1", "2025-Q1", "Q1-25",
-        "1Q25", "FY2025", "FY 25", "H1 2025", "2025-W03", "2025-W03-3",
+        "01/2025",
+        "1-2025",
+        "2025-01",
+        "2025/1",
+        "Q1 2025",
+        "2025Q1",
+        "2025-Q1",
+        "Q1-25",
+        "1Q25",
+        "FY2025",
+        "FY 25",
+        "H1 2025",
+        "2025-W03",
+        "2025-W03-3",
         // month names
-        "Jan 15 2025", "15 Jan 2025", "15-Jan-25", "15/Jan/2025", "Jan-15-2025",
-        "2025-Jan-15", "15th January 2025", "January 15, 2025", "Wed Jan 15 2025",
-        "Wednesday, January 15, 2025", "Jan 2025", "January-2025", "Jan-25", "Jan '25",
-        "15 Jan", "Jan 15", "15JAN2025", "2025 January", "Sept. 5, 2025",
-        "15. Januar 2025", "15 janvier 2025", "15 février 2025", "15 de enero de 2025",
-        "15 gennaio 2025", "15 maart 2025", "15 de janeiro de 2025", "3 März 2025",
+        "Jan 15 2025",
+        "15 Jan 2025",
+        "15-Jan-25",
+        "15/Jan/2025",
+        "Jan-15-2025",
+        "2025-Jan-15",
+        "15th January 2025",
+        "January 15, 2025",
+        "Wed Jan 15 2025",
+        "Wednesday, January 15, 2025",
+        "Jan 2025",
+        "January-2025",
+        "Jan-25",
+        "Jan '25",
+        "15 Jan",
+        "Jan 15",
+        "15JAN2025",
+        "2025 January",
+        "Sept. 5, 2025",
+        "15. Januar 2025",
+        "15 janvier 2025",
+        "15 février 2025",
+        "15 de enero de 2025",
+        "15 gennaio 2025",
+        "15 maart 2025",
+        "15 de janeiro de 2025",
+        "3 März 2025",
         // other scripts and leading words
-        "2025年1月15日", "2025년 1월 15일", "as of 01/15/2025", "due: 01/15/2025",
-        "Date of issue: 15 Jan 2025", "(01/15/2025)",
+        "2025年1月15日",
+        "2025년 1월 15일",
+        "as of 01/15/2025",
+        "due: 01/15/2025",
+        "Date of issue: 15 Jan 2025",
+        "(01/15/2025)",
     ];
     const OTHERS: &[&str] = &[
-        "1.2.3", "10.4.1", "1-5", "1/2", "3/4", "555-12-1234", "800-555-1234",
-        "LOAN-2025-01-15", "INV-2025-001", "2025-001", "12.10.2024.7", "192.168.10.12",
-        "TBD", "LN-000001", "06825", "$1,234.50", "paid", "May", "March", "Marketing 2025",
-        "Janet 15", "Decimal 12", "Set 12", "Q5 2025", "Unit 5", "99999999", "12345678",
-        "2024.05", "2024-25", "550e8400-e29b-41d4-a716-446655440000", "Apt 4B",
+        "1.2.3",
+        "10.4.1",
+        "1-5",
+        "1/2",
+        "3/4",
+        "555-12-1234",
+        "800-555-1234",
+        "LOAN-2025-01-15",
+        "INV-2025-001",
+        "2025-001",
+        "12.10.2024.7",
+        "192.168.10.12",
+        "TBD",
+        "LN-000001",
+        "06825",
+        "$1,234.50",
+        "paid",
+        "May",
+        "March",
+        "Marketing 2025",
+        "Janet 15",
+        "Decimal 12",
+        "Set 12",
+        "Q5 2025",
+        "Unit 5",
+        "99999999",
+        "12345678",
+        "2024.05",
+        "2024-25",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "Apt 4B",
         "5 May contain nuts and other listed things",
         "see the note dated 01/15/2025 for the full history",
     ];
@@ -478,7 +615,10 @@ fn date_shapes_are_recognised_and_other_text_is_not() {
             let found = flagged.contains(&format!("c{n}").as_str());
             let wanted = n < DATES.len();
             (found != wanted).then(|| {
-                format!("{shape:?}: {}", if wanted { "missed" } else { "wrongly taken" })
+                format!(
+                    "{shape:?}: {}",
+                    if wanted { "missed" } else { "wrongly taken" }
+                )
             })
         })
         .collect();

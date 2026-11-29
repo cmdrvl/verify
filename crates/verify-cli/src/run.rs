@@ -654,8 +654,7 @@ fn unreliable_column_refusal(
     let mut listed = Vec::new();
     let mut named = BTreeMap::new();
     for rule in &constraints.rules {
-        for (binding, column) in lossy_reads(rule, &constraints.bindings, registry) {
-            let doubt = *registry.get(&binding)?.lossy_columns().get(&column)?;
+        for ((binding, column), doubt) in lossy_reads(rule, &constraints.bindings, registry) {
             listed.push(
                 json!({ "rule_id": rule.id, "binding": binding, "column": column,
                 "reason": doubt.reason() }),
