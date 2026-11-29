@@ -1404,7 +1404,9 @@ fn min_max_over_nulls_refuse_in_both_paths() {
 }
 
 /// An empty CSV cell is the empty string, not null, and it makes the whole column strings, so
-/// the null rule never applies: `min` selects `""` and `max` orders the digits as text.
+/// the null rule never applies: `min` selects `""` and `max` orders the digits as text. A PASS
+/// that rests on that order is refused (bd-bap). A FAIL is never changed, and the two below
+/// show which values the text order still selects.
 #[test]
 fn min_max_over_a_csv_column_with_an_empty_cell_order_strings() {
     let directory = tempdir().expect("scratch");
@@ -1418,8 +1420,17 @@ fn min_max_over_a_csv_column_with_an_empty_cell_order_strings() {
             &[("input", &path)],
         ))
     };
-    assert_eq!(outcome(aggregate("min", "eq", json!(""))), "PASS");
-    assert_eq!(outcome(aggregate("max", "eq", json!("9"))), "PASS");
+    assert_eq!(
+        outcome(aggregate("min", "eq", json!(""))),
+        "E_UNRELIABLE_COLUMN"
+    );
+    assert_eq!(
+        outcome(aggregate("max", "eq", json!("9"))),
+        "E_UNRELIABLE_COLUMN"
+    );
+    // As numbers the smallest would be 9 and the largest 10.
+    assert_eq!(outcome(aggregate("min", "eq", json!("9"))), "FAIL");
+    assert_eq!(outcome(aggregate("max", "eq", json!("10"))), "FAIL");
     // A numeric threshold cannot be ordered against a string, so this refuses.
     assert_eq!(
         outcome(aggregate("max", "lte", json!(9))),
