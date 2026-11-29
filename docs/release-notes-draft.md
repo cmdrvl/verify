@@ -61,6 +61,22 @@ A lone `B` is not accepted, and `tn` counts as trillions only next to a currency
 - Very large or very fine `DECIMAL` values no longer make `verify` abort without a report.
 - `ground --schema` and `compile --input-schema` describe the files you write. `--schema` and `--describe` work before or after `ground` and `compile`.
 
+## Performance
+
+An optimized x86_64 macOS build of `main` at `a7f4d72` was measured against 0.7.6, taking the median of alternating runs. The inputs were synthetic and there was one machine.
+
+**`ground` was about 14-15% slower, and used less memory,** in three cases (3 runs each):
+
+| Document | Claims | 0.7.6 | New build |
+|---|---|---|---|
+| 1 MB | 20 | 6.7 s | 7.7 s |
+| 1 MB | 200 | 58 s | 66 s |
+| 4 MB | 200 | 221 s | 255 s |
+
+`ground` already takes this long on large documents in 0.7.6; that is tracked as a separate open issue.
+
+**`run`** with 3 rules on a 1,000,000-row CSV file and a 300,000-row JSON Lines file, with and without a lock (5 runs each), showed overlapping timing ranges and about the same peak memory.
+
 ## Known limit
 
 **A second magnitude word is recognised in English only.** `5 thousand millones` passes a claim of 5 `thousands`, as do the same words with `MILLONES`, `milliards` or `Millionen`; 0.7.6 passes these too. The English `5 thousand millions` **now fails** that claim, where 0.7.6 passed it. `5 mil millones` fails in both, now with a different error code (`E_NUMBER_UNBOUND` instead of `E_SCALE_MISMATCH`).
