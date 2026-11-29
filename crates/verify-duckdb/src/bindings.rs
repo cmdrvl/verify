@@ -74,6 +74,22 @@ impl BindingFormat {
             ),
         }
     }
+
+    fn json_reader(self) -> Option<&'static str> {
+        match self {
+            Self::Json => Some("read_json_auto"),
+            Self::Jsonl => Some("read_ndjson_auto"),
+            Self::Csv | Self::Parquet | Self::Xlsx => None,
+        }
+    }
+
+    fn json_objects_reader(self) -> Option<&'static str> {
+        match self {
+            Self::Json => Some("read_json_objects_auto"),
+            Self::Jsonl => Some("read_ndjson_objects"),
+            Self::Csv | Self::Parquet | Self::Xlsx => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -583,13 +599,33 @@ fn load_single_binding(
         )?,
         None => format.create_sql(&declared.name, load_path),
     };
-    connection
-        .execute_batch(&load_sql)
-        .map_err(|source| BatchBindingError::Load {
-            binding: declared.name.clone(),
-            path: path.clone(),
-            source,
-        })?;
+    match connection.execute_batch(&load_sql) {
+        Ok(()) => {}
+        Err(source) if typed.is_none() => {
+            let Some(retry_sql) = json_integer_retry_sql(connection, format, &declared.name, &path)
+            else {
+                return Err(BatchBindingError::Load {
+                    binding: declared.name.clone(),
+                    path: path.clone(),
+                    source,
+                });
+            };
+            connection
+                .execute_batch(&retry_sql)
+                .map_err(|source| BatchBindingError::Load {
+                    binding: declared.name.clone(),
+                    path: path.clone(),
+                    source,
+                })?;
+        }
+        Err(source) => {
+            return Err(BatchBindingError::Load {
+                binding: declared.name.clone(),
+                path: path.clone(),
+                source,
+            });
+        }
+    }
 
     let columns = describe_relation(connection, &declared.name).map_err(|source| {
         BatchBindingError::Load {
@@ -670,6 +706,125 @@ fn file_sha256(path: &Path, binding: &str) -> Result<String, BatchBindingError> 
         source,
     })?;
     Ok(hash_bytes(Algorithm::Sha256, &bytes))
+}
+
+struct JsonIntegerState {
+    valid: bool,
+    wide: bool,
+    negative: bool,
+}
+
+impl Default for JsonIntegerState {
+    fn default() -> Self {
+        Self {
+            valid: true,
+            wide: false,
+            negative: false,
+        }
+    }
+}
+
+/// Find flat JSON columns whose non-null values are all protocol integers and at least
+/// one value is above i64::MAX. serde_json keeps those values as u64, while values beyond
+/// u64 or with a fractional form are deliberately left to the existing DuckDB path.
+fn json_wide_integer_types(
+    connection: &Connection,
+    format: BindingFormat,
+    path: &Path,
+) -> Option<BTreeMap<String, &'static str>> {
+    let objects_reader = format.json_objects_reader()?;
+    let escaped_path = sql_string_literal(path);
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT json FROM {objects_reader}('{escaped_path}')"
+        ))
+        .ok()?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .ok()?;
+    let mut states = BTreeMap::<String, JsonIntegerState>::new();
+    for row in rows {
+        let raw = row.ok()?;
+        let serde_json::Value::Object(fields) = serde_json::from_str(&raw).ok()? else {
+            return None;
+        };
+        for (name, value) in fields {
+            let state = states.entry(name).or_default();
+            if value.is_null() {
+                continue;
+            }
+            let serde_json::Value::Number(number) = value else {
+                state.valid = false;
+                continue;
+            };
+            if let Some(value) = number.as_i64() {
+                state.negative |= value < 0;
+            } else if let Some(value) = number.as_u64() {
+                state.wide |= value > i64::MAX as u64;
+            } else {
+                state.valid = false;
+            }
+        }
+    }
+    Some(
+        states
+            .into_iter()
+            .filter_map(|(name, state)| {
+                (state.valid && state.wide)
+                    .then_some((name, if state.negative { "HUGEINT" } else { "UBIGINT" }))
+            })
+            .collect(),
+    )
+}
+
+/// DuckDB's automatic JSON schema reader rejects integers in (i64::MAX, u64::MAX]
+/// instead of inferring UBIGINT. Its object reader can still inspect the raw JSON
+/// and reports the exact integer schema. Retry only that diagnosed case, so unrelated
+/// JSON load errors retain their existing refusal.
+fn json_integer_retry_sql(
+    connection: &Connection,
+    format: BindingFormat,
+    binding_name: &str,
+    path: &Path,
+) -> Option<String> {
+    let reader = format.json_reader()?;
+    let escaped_path = sql_string_literal(path);
+    let wide_types = json_wide_integer_types(connection, format, path)?;
+    if wide_types.is_empty() {
+        return None;
+    }
+    let objects_reader = format.json_objects_reader()?;
+    let structure: String = connection
+        .query_row(
+            &format!("SELECT json_group_structure(json) FROM {objects_reader}('{escaped_path}')"),
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let serde_json::Value::Object(fields) = serde_json::from_str(&structure).ok()? else {
+        return None;
+    };
+
+    let columns = fields
+        .into_iter()
+        .map(|(name, data_type)| {
+            let data_type = wide_types
+                .get(&name)
+                .copied()
+                .or_else(|| data_type.as_str())?;
+            Some(format!(
+                "'{}': '{}'",
+                name.replace('\'', "''"),
+                data_type.replace('\'', "''")
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .join(", ");
+    let relation_name = quote_identifier(binding_name);
+    Some(format!(
+        "DROP TABLE IF EXISTS {relation_name}; CREATE TEMP TABLE {relation_name} \
+         AS SELECT * FROM {reader}('{escaped_path}', columns={{{columns}}});"
+    ))
 }
 
 fn describe_relation(
@@ -1199,6 +1354,58 @@ mod tests {
         assert_eq!(report.source, path.to_string_lossy());
         assert_eq!(report.content_hash, Some(expected_hash));
         assert!(report.input_verification.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn json_integer_range_above_i64_loads_as_ubigint() -> Result<(), Box<dyn Error>> {
+        let dir = TestDir::new()?;
+        let constraints = constraint_with_bindings(&["input"]);
+
+        for (name, contents, expected_type) in [
+            (
+                "input.json",
+                r#"[{"value":9223372036854775808,"label":"json"}]"#,
+                "UBIGINT",
+            ),
+            (
+                "input.jsonl",
+                r#"{"value":18446744073709551615,"label":"jsonl"}"#,
+                "UBIGINT",
+            ),
+            (
+                "mixed.json",
+                r#"[{"value":-1,"label":"neg"},{"value":9223372036854775808,"label":"wide"}]"#,
+                "HUGEINT",
+            ),
+        ] {
+            let path = write_fixture(&dir, name, contents)?;
+            let (_, registry) = load_registry_for_test(
+                &constraints,
+                vec![BatchBindingInput::new("input", &path)],
+                BatchBindingLimits::default(),
+            )?;
+            assert_eq!(
+                registry
+                    .get("input")
+                    .expect("input")
+                    .column("value")
+                    .expect("value")
+                    .data_type,
+                expected_type,
+                "{name}"
+            );
+            assert_eq!(
+                registry
+                    .get("input")
+                    .expect("input")
+                    .column("label")
+                    .expect("label")
+                    .data_type,
+                "VARCHAR",
+                "{name}"
+            );
+        }
         Ok(())
     }
 }
