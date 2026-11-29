@@ -297,7 +297,7 @@ Portable rule ops:
 - `aggregate_compare`
 - `foreign_key`
 
-`aggregate_compare` `sum` and `avg` add exactly, so row order cannot change a verdict. A decimal fraction means the number a report prints for it: `0.1 + 0.2` equals `0.3`. Call these changes from released 0.7.6 out in the release notes. Some verdicts differ, because 0.7.6 added in row order with floating-point rounding. And until numbers are loaded exactly, a `sum` or `avg` **refuses** when a summed value, a threshold or the tolerance is a fraction-form number of magnitude 2^53 or more, because it may already have been rounded; 0.7.6 answered such rules. `verify run` reports the refusal as `E_BAD_CONSTRAINTS`, embedded evaluation as `E_BAD_EXPR`. This does not make loading exact: a decimal already rounded when it was read stays rounded.
+`aggregate_compare` `sum` and `avg` add exactly, so row order cannot change a verdict. A decimal fraction means the number a report prints for it: `0.1 + 0.2` equals `0.3`. Until numbers are loaded exactly, a `sum` or `avg` **refuses** when a summed value, a threshold or the tolerance is a fraction-form number of magnitude 2^53 or more, because it may already have been rounded. `verify run` reports the refusal as `E_BAD_CONSTRAINTS`, embedded evaluation as `E_BAD_EXPR`. This does not make loading exact: a decimal already rounded when it was read stays rounded.
 
 Batch-only execution cases:
 
@@ -535,6 +535,16 @@ A `DECIMAL` with more digits or a larger scale than 0.7.6 could convert made it 
 #### Self-description
 
 `ground --schema` (or `--describe`, `--input-schema`) and `compile --input-schema` now print the schemas of what you write, with no other arguments. `compile --schema` now prints the compiled artifact's schema; 0.7.6 printed the report schema there. `--schema` and `--describe` also work before `ground` and `compile`. `verify --schema` is unchanged.
+
+### Behaviour changes since 0.8.0
+
+These are on `main` and not in a release yet. Call them out in the next release notes.
+
+#### `sum` and `avg` in `aggregate_compare`
+
+- **Verdicts can change, in both directions.** 0.8.0 added floating-point numbers in row order and rounded as it went, so the same rows could pass in one order and fail in another, `0.1 + 0.2` counted as greater than `0.3`, and `100.10 + 200.20 + 300.30` did not equal `600.6`. The sum is now exact, reading a decimal fraction as the number a report prints for it, and an average is compared without a rounded division.
+- **Some reported values change.** A sum of integers too large for a floating-point number to hold is now reported exactly, where it fits in an integer: for example `9007199254741001` where 0.8.0 reported `9007199254741000.0`. With a redaction key set, the marker for such a value changes too.
+- **Some rules that 0.8.0 answered are now refused.** A `sum` or `avg` refuses when a summed value, a threshold or the tolerance is a fraction-form number of magnitude 2^53 (9007199254740992) or more, because it may already have been rounded. This includes a value loaded from a `DECIMAL` or CSV column as such a number. `verify run` reports `E_BAD_CONSTRAINTS`; embedded evaluation reports `E_BAD_EXPR`. This is an interim rule until numbers are loaded exactly.
 
 ### Redaction (`--explicit`)
 
