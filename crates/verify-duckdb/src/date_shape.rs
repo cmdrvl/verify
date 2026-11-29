@@ -6,11 +6,17 @@
 //! * Is the column's text order its date order? Only where every cell has the one same
 //!   fixed-width year-first shape, such as `2025-01-15` ([`TextColumn::ordered_as_dates`]).
 //! * Does it look like dates? Where some cell is written as a date: numbers in a date
-//!   layout, a month name beside a day or a year, a quarter, a week ([`TextColumn::looks_like_dates`]).
+//!   layout, a month name beside a day or a year, a quarter, a period, a week, a range of
+//!   two dates, or a time of day with AM or PM or an offset
+//!   ([`TextColumn::looks_like_dates`]).
 //!
 //! The second is a list of known layouts and cannot be complete. A cell counts only when it is
 //! mostly the date: at most three words before it and two after, besides a time of day. A
 //! date glued to other letters or digits, as in `LOAN-2025-01-15`, is part of a code.
+//! Some layouts are left out because ordinary data is written the same way: bare years,
+//! serial and epoch numbers, six-digit dates, `2024-064` (day of the year), `2024.03`, and
+//! 24-hour times such as `12:30:00`, whose text order is their time order when every one is
+//! written with the same width.
 
 /// A run of digits, a run of letters, one other character, or a run of white space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +263,17 @@ fn compact(digits: &str) -> bool {
         && (digits.len() == 8 || (field(8, 10) <= 23 && field(10, 12) <= 59 && field(12, 14) <= 60))
 }
 
+/// `03152024` or `15032024`: a day and a month in either order, then the year.
+fn compact_year_last(digits: &str) -> bool {
+    let field = |from: usize, to: usize| digits.get(from..to).map_or(u32::MAX, value);
+    let (first, second) = (field(0, 2), field(2, 4));
+    digits.len() == 8
+        && matches!(field(4, 8), 1900..=2099)
+        && first.min(second) >= 1
+        && first.min(second) <= 12
+        && first.max(second) <= 31
+}
+
 /// Past an optional `-`, `/`, `'` or space.
 fn past_link(pieces: &[Piece<'_>], at: usize) -> usize {
     at + usize::from(matches!(
@@ -265,23 +282,44 @@ fn past_link(pieces: &[Piece<'_>], at: usize) -> usize {
     ))
 }
 
-/// A quarter, a half year, a fiscal year or a week, starting at `at`: where it ends.
+/// A quarter, a half year, a fiscal year or period, a month or a week, starting at `at`:
+/// where it ends.
 fn period(pieces: &[Piece<'_>], at: usize) -> Option<usize> {
     let year = |digits: &str| digits.len() == 2 || (digits.len() == 4 && long_year(digits));
     let part = |digits: &str| digits.len() == 1 && (1..=4).contains(&value(digits));
     let is = |at: usize, words: &[&str]| {
         word(pieces, at).is_some_and(|found| words.contains(&found.as_str()))
     };
-    // FY2025
+    // Where the year stands, past an `FY` before it.
+    let past_fy = |at: usize| {
+        if is(at, &["fy"]) {
+            past_link(pieces, at + 1)
+        } else {
+            at
+        }
+    };
+    // FY2025 and FY2025/26
     if is(at, &["fy"]) {
         let next = past_link(pieces, at + 1);
-        return year(number(pieces, next)?).then_some(next + 1);
+        let range = matches!(pieces.get(next + 1), Some(Mark('/' | '-')))
+            && number(pieces, next + 2).is_some_and(|second| second.len() == 2);
+        return year(number(pieces, next)?).then_some(next + if range { 3 } else { 1 });
     }
-    // Q1 2025
+    // Q1 2025 and Q1 FY2025
     if is(at, &["q", "h"]) {
         let digit = number(pieces, at + 1)?;
-        let next = past_link(pieces, at + 2);
+        let next = past_fy(past_link(pieces, at + 2));
         return (part(digit) && year(number(pieces, next)?)).then_some(next + 1);
+    }
+    // Period 03 FY2025
+    if is(at, &["period"]) {
+        let which = past_link(pieces, at + 1);
+        let fiscal = past_link(pieces, which + 1);
+        let next = past_fy(fiscal);
+        return (short_part(number(pieces, which)?)
+            && next > fiscal
+            && year(number(pieces, next)?))
+        .then_some(next + 1);
     }
     let first = number(pieces, at)?;
     // 1Q25
@@ -297,15 +335,94 @@ fn period(pieces: &[Piece<'_>], at: usize) -> Option<usize> {
     if is(next, &["q", "h"]) {
         return part(number(pieces, next + 1)?).then_some(next + 2);
     }
-    // 2025-W03 and 2025-W03-3
+    // 2025M03
+    if is(next, &["m"]) {
+        let month = number(pieces, next + 1)?;
+        return (month.len() == 2 && (1..=12).contains(&value(month))).then_some(next + 2);
+    }
+    // 2025-W03 and 2025-W03-3, and 2025W033 written without the marks
     if is(next, &["w"]) {
-        let week = number(pieces, next + 1)?;
+        let written = number(pieces, next + 1)?;
+        let (week, joined) = written.split_at_checked(2)?;
+        if !(1..=53).contains(&value(week)) {
+            return None;
+        }
+        if !joined.is_empty() {
+            return (joined.len() == 1 && (1..=7).contains(&value(joined))).then_some(next + 2);
+        }
         let day = matches!(pieces.get(next + 2), Some(Mark('-')))
             && number(pieces, next + 3).is_some_and(|day| day.len() == 1);
-        return (week.len() == 2 && (1..=53).contains(&value(week)))
-            .then_some(next + if day { 4 } else { 2 });
+        return Some(next + if day { 4 } else { 2 });
     }
     None
+}
+
+/// `+012025-01-15`, the year written with a sign and six digits, starting at `at`.
+fn expanded_year(pieces: &[Piece<'_>], at: usize) -> Option<usize> {
+    let two = |at: usize, most: u32| {
+        number(pieces, at).is_some_and(|part| part.len() == 2 && (1..=most).contains(&value(part)))
+    };
+    let dash = |at: usize| pieces.get(at) == Some(&Mark('-'));
+    (pieces.get(at) == Some(&Mark('+'))
+        && number(pieces, at + 1)?.len() == 6
+        && dash(at + 2)
+        && two(at + 3, 12)
+        && dash(at + 4)
+        && two(at + 5, 31))
+    .then_some(at + 6)
+}
+
+/// Two year-first dates joined by a dash or a slash: where the second ends.
+fn date_range(pieces: &[Piece<'_>], at: usize) -> Option<usize> {
+    let starts_with_a_year = |at: usize| number(pieces, at).is_some_and(long_year);
+    if !starts_with_a_year(at) {
+        return None;
+    }
+    let end = numeric(pieces, at)?;
+    (matches!(pieces.get(end), Some(Mark('–' | '—' | '/'))) && starts_with_a_year(end + 1))
+        .then(|| numeric(pieces, end + 1))
+        .flatten()
+}
+
+/// A time of day whose text order is not its time order: with AM or PM, or with seconds and
+/// an offset. Where it ends.
+fn time_of_day(pieces: &[Piece<'_>], at: usize) -> Option<usize> {
+    let two = |at: usize, most: u32| {
+        number(pieces, at).is_some_and(|part| part.len() == 2 && value(part) <= most)
+    };
+    let colon = |at: usize| pieces.get(at) == Some(&Mark(':'));
+    let hour = number(pieces, at).filter(|hour| hour.len() <= 2 && value(hour) <= 23)?;
+    if !(colon(at + 1) && two(at + 2, 59)) {
+        return None;
+    }
+    let mut end = at + 3;
+    let seconds = colon(end) && two(end + 1, 60);
+    if seconds {
+        end += 2;
+        if pieces.get(end) == Some(&Mark('.')) && number(pieces, end + 1).is_some() {
+            end += 2;
+        }
+    }
+    let half = end + usize::from(pieces.get(end) == Some(&Space));
+    if (1..=12).contains(&value(hour)) {
+        match word(pieces, half).as_deref() {
+            Some("am" | "pm") => return Some(half + 1),
+            // a.m. and p.m.
+            Some("a" | "p")
+                if pieces.get(half + 1) == Some(&Mark('.'))
+                    && word(pieces, half + 2).as_deref() == Some("m") =>
+            {
+                return Some(half + 3);
+            }
+            _ => {}
+        }
+    }
+    (seconds
+        && matches!(pieces.get(end), Some(Mark('+' | '-')))
+        && two(end + 1, 14)
+        && colon(end + 2)
+        && two(end + 3, 59))
+    .then_some(end + 4)
 }
 
 /// `2025年1月15日` and `2025년 1월 15일`, starting at `at`: where it ends.
@@ -351,8 +468,10 @@ fn beside_a_month(digits: &str) -> bool {
     }
 }
 
-/// A month name at `at` with a day or a year beside it: where the whole starts and ends.
-fn named(pieces: &[Piece<'_>], at: usize) -> Option<(usize, usize)> {
+/// A month name at `at` with a day or a year beside it: where the whole starts, and each
+/// place it may end. A number after the name may be a time of day and not part of the date,
+/// as in `04-MAR-2025 12.30.00`.
+fn named(pieces: &[Piece<'_>], at: usize) -> Option<(usize, Vec<usize>)> {
     if !MONTHS.contains(&word(pieces, at)?.as_str()) {
         return None;
     }
@@ -367,6 +486,7 @@ fn named(pieces: &[Piece<'_>], at: usize) -> Option<(usize, usize)> {
         }
         start = found;
     }
+    let mut ends = vec![end];
     for _ in 0..2 {
         let Some(found) = (end..pieces.len()).find(|after| !joins(&pieces[*after])) else {
             break;
@@ -375,8 +495,11 @@ fn named(pieces: &[Piece<'_>], at: usize) -> Option<(usize, usize)> {
             break;
         }
         end = found + 1;
+        ends.push(end);
     }
-    (end - start > 1).then_some((start, end))
+    // The name alone is no date.
+    ends.retain(|end| end - start > 1);
+    Some((start, ends))
 }
 
 /// Whether `start..end` stands by itself in a cell that is mostly this date.
@@ -427,12 +550,18 @@ fn written_as_a_date(cell: &str) -> bool {
                 .map(|_| at + 1),
             period(&pieces, at),
             east_asian(&pieces, at),
+            expanded_year(&pieces, at),
+            date_range(&pieces, at),
+            time_of_day(&pieces, at),
         ];
         from_here
             .into_iter()
             .flatten()
             .any(|end| stands_alone(&pieces, at, end))
-            || named(&pieces, at).is_some_and(|(start, end)| stands_alone(&pieces, start, end))
+            || named(&pieces, at).is_some_and(|(start, ends)| {
+                ends.into_iter()
+                    .any(|end| stands_alone(&pieces, start, end))
+            })
     })
 }
 
@@ -510,7 +639,7 @@ impl TextColumn {
         self.cells = true;
         let trimmed = cell.trim();
         if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-            if compact(trimmed) {
+            if compact(trimmed) || compact_year_last(trimmed) {
                 self.compact = true;
             } else {
                 self.other_digits = true;

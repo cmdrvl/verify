@@ -77,8 +77,8 @@ impl ColumnDoubt {
             Self::FineTime => "holds a time finer than a microsecond",
             Self::Unchecked => "could not be checked against the file's text",
             Self::TextDate => {
-                "is held as text and has values that look like dates, so rules compare \
-                 characters, not days"
+                "is held as text and has values that look like dates or times, so rules \
+                 compare characters, not days or hours"
             }
             Self::TextOrder => {
                 "is held as text, so ordering it compares characters, not numbers or dates"
@@ -101,8 +101,8 @@ impl ColumnDoubt {
             Self::FineTime => "keep at most six digits after the seconds",
             Self::Unchecked => "give the file one header row that names every column",
             Self::TextDate => {
-                "write every date as YYYY-MM-DD, in one shape through the column, and leave a \
-                 missing one empty"
+                "write every date as YYYY-MM-DD, or a time of day as 24-hour HH:MM:SS, in one \
+                 shape through the column, and leave a missing one empty"
             }
             Self::TextOrder => {
                 "fill every cell with a number, or write every date as YYYY-MM-DD and leave a \
