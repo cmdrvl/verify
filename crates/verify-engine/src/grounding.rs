@@ -626,6 +626,7 @@ pub fn evaluate(
         );
     }
 
+    let mut prepared = BTreeMap::<&str, PreparedDocument>::new();
     for claim in claims {
         let document =
             documents
@@ -634,7 +635,13 @@ pub fn evaluate(
                     claim_id: claim.claim_id.clone(),
                     source: claim.source.clone(),
                 })?;
-        let resolution = resolve_quote(claim, document)?;
+        let resolution = resolve_quote(
+            claim,
+            document,
+            prepared
+                .entry(&claim.source)
+                .or_insert_with(|| PreparedDocument::new(document)),
+        )?;
         report
             .results
             .push(quote_result(claim, &resolution, document));
@@ -820,20 +827,46 @@ fn is_plain_markup(quote: &str) -> bool {
     })
 }
 
+/// What a document says before any claim is looked at. It costs time in proportion to the
+/// document's size, so it is built once for all the claims on a document.
+#[derive(Debug)]
+struct PreparedDocument {
+    /// `None` when the document is not UTF-8.
+    normalized: Option<NormalizedText>,
+    tokens: Vec<NumberToken>,
+    markers: Vec<(usize, usize)>,
+}
+
+impl PreparedDocument {
+    fn new(document: &GroundingDocument) -> Self {
+        let normalized = normalize_html(&document.bytes);
+        let tokens = normalized
+            .as_ref()
+            .map(|document| numbers::tokens(&document.text, &document.breaks))
+            .unwrap_or_default();
+        let markers = normalized
+            .as_ref()
+            .map(|document| numbers::currency_markers(&document.text, &tokens))
+            .unwrap_or_default();
+        Self {
+            normalized,
+            tokens,
+            markers,
+        }
+    }
+}
+
 fn resolve_quote(
     claim: &GroundingClaim,
     document: &GroundingDocument,
+    prepared: &PreparedDocument,
 ) -> Result<QuoteResolution, GroundingError> {
     let target = normalize_whitespace(&claim.quote);
-    let normalized_document = normalize_html(&document.bytes);
-    let tokens = normalized_document
-        .as_ref()
-        .map(|document| numbers::tokens(&document.text, &document.breaks))
-        .unwrap_or_default();
-    let markers = normalized_document
-        .as_ref()
-        .map(|document| numbers::currency_markers(&document.text, &tokens))
-        .unwrap_or_default();
+    let PreparedDocument {
+        normalized: normalized_document,
+        tokens,
+        markers,
+    } = prepared;
 
     if let Some(span) = &claim.byte_span {
         if span.start > span.end || span.end > document.bytes.len() {
@@ -859,8 +892,8 @@ fn resolve_quote(
             (!target.is_empty()
                 && reads_alone
                 && quoted
-                && numbers::stands_alone(&document.text, &tokens, &markers, start, end))
-            .then(|| quoted_numbers(&document.text, &tokens, start, end))
+                && numbers::stands_alone(&document.text, tokens, markers, start, end))
+            .then(|| quoted_numbers(&document.text, tokens, start, end))
         });
         if let Some(numbers) = matched {
             return Ok(QuoteResolution {
@@ -871,7 +904,7 @@ fn resolve_quote(
         }
 
         let elsewhere = normalized_document.as_ref().is_some_and(|document| {
-            !normalized_matches(document, &tokens, &markers, &target).is_empty()
+            !normalized_matches(document, tokens, markers, &target).is_empty()
         });
         return Ok(QuoteResolution {
             raw_span: Some(span.clone()),
@@ -892,12 +925,12 @@ fn resolve_quote(
     let Some(normalized_document) = normalized_document else {
         return Ok(not_found());
     };
-    let matches = normalized_matches(&normalized_document, &tokens, &markers, &target);
+    let matches = normalized_matches(normalized_document, tokens, markers, &target);
     match matches.as_slice() {
         [] => Ok(not_found()),
         [(start, end)] => Ok(QuoteResolution {
             raw_span: normalized_document.raw_span_for_match(*start, *end),
-            numbers: quoted_numbers(&normalized_document.text, &tokens, *start, *end),
+            numbers: quoted_numbers(&normalized_document.text, tokens, *start, *end),
             failure: None,
         }),
         _ => Err(GroundingError::AmbiguousQuote {

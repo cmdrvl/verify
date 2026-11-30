@@ -448,3 +448,97 @@ fn planted_html_negatives_cover_fabrication_span_scale_and_hidden_text() {
         "{explicit_output}"
     );
 }
+
+/// bd-vza: the document is read once, not once for each claim. The bound is on how the time
+/// grows, so it does not depend on the machine: 40 claims must cost well under the 40 times
+/// one claim that reading the document again for each would.
+#[test]
+fn forty_claims_do_not_read_the_document_forty_times() {
+    use std::{collections::BTreeMap, time::Instant};
+    use verify_engine::grounding::{GroundingDocument, evaluate, parse_claims_jsonl};
+
+    let rows: String = (0..4000)
+        .map(|row| {
+            format!(
+                "<tr><td>Asset {row}A</td><td>${},{:03}.25</td></tr>\n",
+                row + 1,
+                row % 1000
+            )
+        })
+        .collect();
+    let html = format!("<p>Marker alpha holds 7 sites.</p><table>{rows}</table>");
+    let documents = BTreeMap::from([(
+        "filing".to_owned(),
+        GroundingDocument::new("filing.html", html.into_bytes()),
+    )]);
+    let fastest = |count: usize| {
+        let lines = (0..count)
+            .map(|index| {
+                json!({ "claim_id": format!("c{index}"), "source": "filing",
+                    "quote": "Marker alpha holds 7 sites",
+                    "value": 7, "scale": "units" })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let claims = parse_claims_jsonl(lines.as_bytes()).expect("claims");
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                let result = evaluate(&claims, &documents, "sha256:0", None).expect("report");
+                let took = started.elapsed();
+                assert_eq!(result.summary.failed_rules, 0);
+                assert_eq!(result.results.len(), 2 * count);
+                took
+            })
+            .min()
+            .expect("three runs")
+    };
+
+    let one = fastest(1);
+    let forty = fastest(40);
+    assert!(
+        forty < one * 10,
+        "1 claim took {one:?}, 40 claims took {forty:?}"
+    );
+}
+
+/// bd-vza: reading a document takes time in proportion to its size. Four times the document
+/// must cost well under the sixteen times that checking every number against every tag would.
+#[test]
+fn four_times_the_document_does_not_cost_sixteen_times_as_much() {
+    use std::{collections::BTreeMap, time::Instant};
+    use verify_engine::grounding::{GroundingDocument, evaluate, parse_claims_jsonl};
+
+    let claim = json!({ "claim_id": "c", "source": "filing",
+        "quote": "Marker alpha holds 7 sites", "value": 7, "scale": "units" });
+    let claims = parse_claims_jsonl(claim.to_string().as_bytes()).expect("claim");
+    let fastest = |cells: usize| {
+        // Many tags and many numbers, with little text around them.
+        let html = format!(
+            "<p>Marker alpha holds 7 sites.</p><table>{}</table>",
+            "<tr><td>1</td><td>2</td></tr>".repeat(cells)
+        );
+        let documents = BTreeMap::from([(
+            "filing".to_owned(),
+            GroundingDocument::new("filing.html", html.into_bytes()),
+        )]);
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                let result = evaluate(&claims, &documents, "sha256:0", None).expect("report");
+                let took = started.elapsed();
+                assert_eq!(result.summary.failed_rules, 0);
+                took
+            })
+            .min()
+            .expect("three runs")
+    };
+
+    let small = fastest(4_000);
+    let large = fastest(16_000);
+    assert!(
+        large < small * 9,
+        "4,000 rows took {small:?}, 16,000 rows took {large:?}"
+    );
+}

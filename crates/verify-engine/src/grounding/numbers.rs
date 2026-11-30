@@ -966,7 +966,11 @@ pub(super) fn tokens(text: &str, breaks: &[TagBreak]) -> Vec<NumberToken> {
     link(&document, &mut found);
 
     for token in &mut found {
-        let across_tags = breaks.iter().any(|tag| {
+        // Breaks are in document order, so only those beside this number need a look.
+        let from = breaks.partition_point(|tag| tag.offset + 1 < token.start);
+        let to = token.required_end.max(token.end + 1);
+        let mut near = breaks[from..].iter().take_while(|tag| tag.offset <= to);
+        let across_tags = near.any(|tag| {
             // The scale word or percent sign sits in another element.
             (token.end <= tag.offset && tag.offset < token.required_end)
                 // A footnote marker or exponent follows the digits, or the digits are one.
