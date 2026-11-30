@@ -2282,6 +2282,7 @@ fn run_ingestion_arm(arm: u64, cases: u64, format: &str, expected_divergences: &
     let directory = tempdir().expect("scratch");
     let mut mismatches = Vec::new();
     let mut known = KnownHits::default();
+    let mut rounded_decimal_refusals = 0_usize;
     for case in 0..cases {
         let seed = case_seed(arm, case);
         let mut rng = Rng::new(seed);
@@ -2313,6 +2314,19 @@ fn run_ingestion_arm(arm: u64, cases: u64, format: &str, expected_divergences: &
             &[("input", &path)],
         ));
         if embedded != batch {
+            // A deliberate refusal (bd-1t5), not an agreement between lanes: the batch lane
+            // loads these two decimals rounded, so it gives no PASS that reads them. The
+            // embedded caller here hands over the rounded numbers, so its lane cannot tell.
+            if batch["refusal"] == "E_UNRELIABLE_COLUMN"
+                && embedded["outcome"] == "PASS"
+                && format == "parquet"
+                && table.rows.iter().any(|row| {
+                    ["12345678901234567.89", "12345678901234567.88"].contains(&row[1].text.as_str())
+                })
+            {
+                rounded_decimal_refusals += 1;
+                continue;
+            }
             let values: Vec<&Value> = table.rows.iter().map(|row| &row[1].json).collect();
             let known_bead = if check["op"] == "aggregate_compare"
                 && embedded["refusal"] == "E_BAD_EXPR"
@@ -2338,7 +2352,19 @@ fn run_ingestion_arm(arm: u64, cases: u64, format: &str, expected_divergences: &
     }
     report_mismatches(&format!("arm I {format}"), &mismatches);
     known.assert_reached(&format!("arm I {format}"), expected_divergences);
+    assert_eq!(
+        rounded_decimal_refusals,
+        if format == "parquet" {
+            ROUNDED_DECIMAL_REFUSALS
+        } else {
+            0
+        },
+        "arm I {format}: cases refused for a rounded decimal"
+    );
 }
+
+/// How many generated cases of the Parquet arm that refusal covers.
+const ROUNDED_DECIMAL_REFUSALS: usize = 5;
 
 #[test]
 fn arm_i_typed_parquet_batch_matches_embedded() {
@@ -2572,7 +2598,6 @@ fn repro_max_of_9_and_10_is_10() {
 }
 
 #[test]
-#[ignore = "bd-1t5: integers and decimals are rounded through f64"]
 fn repro_wide_numbers_compare_exactly() {
     let wide = single_column(Kind::Int, &[Some("9007199254740993")]);
     let equality = repro_outcome(
@@ -2595,9 +2620,11 @@ fn repro_wide_numbers_compare_exactly() {
             "ref_binding": "parent", "ref_columns": ["v"],
         }),
     );
+    // The two decimals are loaded rounded to one number, so the key gets no verdict. Loading
+    // them exactly (bd-7tt) would make it a FAIL too.
     assert_eq!(
         [equality, sum, decimal_sum, foreign_key],
-        ["FAIL", "FAIL", "FAIL", "FAIL"]
+        ["FAIL", "FAIL", "FAIL", "E_UNRELIABLE_COLUMN"]
     );
 }
 

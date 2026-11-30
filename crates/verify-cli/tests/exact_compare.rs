@@ -172,9 +172,10 @@ fn an_integer_against_a_wide_fraction_refuses() {
             predicate("gt", json!(0)),
             "PASS",
         ),
+        // A cell that loading keeps: the rounded `9007199254740993.0` gets no PASS at all.
         (
             "the next f64 above a wide fraction cell",
-            &["9007199254740993.0"],
+            &["9007199254740992.0"],
             predicate("lt", json!(9_007_199_254_740_994_u64)),
             "PASS",
         ),

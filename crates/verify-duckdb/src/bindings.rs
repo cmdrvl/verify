@@ -677,7 +677,12 @@ fn load_single_binding(
             lossy.extend(text.doubted);
             (lossy, text.unordered, text.year_first)
         } else {
-            (BTreeMap::new(), BTreeSet::new(), BTreeMap::new())
+            let lossy = if format == BindingFormat::Parquet {
+                crate::lossy_csv::parquet_lossy_columns(connection, &declared.name, &columns)
+            } else {
+                crate::lossy_csv::json_lossy_columns(&path, &columns)
+            };
+            (lossy, BTreeSet::new(), BTreeMap::new())
         };
 
     let content_hash = file_sha256(&path, &declared.name)?;

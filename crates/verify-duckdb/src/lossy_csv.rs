@@ -1,4 +1,6 @@
-//! CSV columns whose values cannot be relied on (bd-qgt, bd-bap).
+//! Columns whose values cannot be relied on (bd-qgt, bd-bap). Most of this is about CSV.
+//! JSON, JSON Lines and Parquet columns are checked only for numbers loading cannot keep
+//! (bd-1t5).
 //!
 //! DuckDB types each CSV column from its contents, and some typed values lose what the file
 //! says: a number a double cannot hold, a date column that can be read two ways or in no
@@ -20,10 +22,13 @@
 //! looked into. Nothing else changes: FAILs and refusals stand, and no value is read
 //! differently.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use duckdb::Connection;
-use serde_json::Value;
+use serde_json::{Number, Value, value::RawValue};
 use verify_core::constraint::{
     Aggregate, Binding, Check, ColumnReference, MembershipOperand, PredicateExpression,
     PredicateOperand, Rule,
@@ -299,6 +304,119 @@ fn compare_readings(
     Ok(Some(lossy))
 }
 
+/// The columns of a JSON or JSON Lines relation holding a number that the loaded double does
+/// not print back (bd-1t5). The numbers are read from the file's own text. Where the file
+/// cannot be read as rows of the relation's columns, every candidate column is returned.
+pub(crate) fn json_lossy_columns(
+    path: &Path,
+    columns: &[BindingColumn],
+) -> BTreeMap<String, ColumnDoubt> {
+    let candidates: BTreeSet<&str> = columns
+        .iter()
+        .filter(|column| matches!(column.data_type.as_str(), "DOUBLE" | "FLOAT"))
+        .map(|column| column.name.as_str())
+        .collect();
+    if candidates.is_empty() {
+        return BTreeMap::new();
+    }
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| json_numbers(&bytes, columns, &candidates))
+        .unwrap_or_else(|| {
+            candidates
+                .iter()
+                .map(|column| ((*column).to_owned(), ColumnDoubt::Unchecked))
+                .collect()
+        })
+}
+
+type JsonRow<'a> = BTreeMap<String, &'a RawValue>;
+
+/// `None` where the text is not objects, or arrays of objects, keyed by column names.
+fn json_numbers(
+    bytes: &[u8],
+    columns: &[BindingColumn],
+    candidates: &BTreeSet<&str>,
+) -> Option<BTreeMap<String, ColumnDoubt>> {
+    let names: BTreeSet<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let mut lossy = BTreeMap::new();
+    for document in serde_json::Deserializer::from_slice(bytes).into_iter::<&RawValue>() {
+        let text = document.ok()?.get();
+        let rows: Vec<JsonRow<'_>> = if text.starts_with('[') {
+            serde_json::from_str(text).ok()?
+        } else {
+            vec![serde_json::from_str(text).ok()?]
+        };
+        for (name, written) in rows.iter().flatten() {
+            if !names.contains(name.as_str()) {
+                return None;
+            }
+            let written = written.get();
+            let is_number =
+                written.starts_with(|first: char| first == '-' || first.is_ascii_digit());
+            if is_number
+                && candidates.contains(name.as_str())
+                && let Some(doubt) = loses_as_double(written)
+            {
+                lossy.insert(name.clone(), doubt);
+            }
+        }
+    }
+    Some(lossy)
+}
+
+/// The Parquet `DECIMAL` columns holding a value that the double `verify` reads it as does
+/// not print back (bd-1t5). A `DECIMAL` of scale 0 arrives as an integer, and a `DOUBLE` is
+/// binary at its source. `DECIMAL`s nested in lists or structs are not looked into.
+pub(crate) fn parquet_lossy_columns(
+    connection: &Connection,
+    relation_name: &str,
+    columns: &[BindingColumn],
+) -> BTreeMap<String, ColumnDoubt> {
+    columns
+        .iter()
+        .filter(|column| {
+            let kind = column.data_type.as_str();
+            kind.starts_with("DECIMAL(") && kind.ends_with(')') && !kind.ends_with(",0)")
+        })
+        .filter_map(|column| {
+            let doubt = decimal_doubt(connection, relation_name, &column.name)
+                .unwrap_or(Some(ColumnDoubt::Unchecked))?;
+            Some((column.name.clone(), doubt))
+        })
+        .collect()
+}
+
+fn decimal_doubt(
+    connection: &Connection,
+    relation_name: &str,
+    column: &str,
+) -> duckdb::Result<Option<ColumnDoubt>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT CAST({} AS VARCHAR) FROM {}",
+        quote_identifier(column),
+        quote_identifier(relation_name)
+    ))?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let written: Option<String> = row.get(0)?;
+        if let Some(doubt) = written.as_deref().and_then(loses_as_double) {
+            return Ok(Some(doubt));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the double nearest a number's text prints back as another number.
+fn loses_as_double(written: &str) -> Option<ColumnDoubt> {
+    let held = written.parse::<f64>().ok().and_then(Number::from_f64);
+    match held {
+        Some(held) => loses("DOUBLE", written, &held.to_string()),
+        None => Some(ColumnDoubt::NonFiniteNumber),
+    }
+}
+
 fn has_a_date(data_type: &str) -> bool {
     data_type.starts_with("DATE") || data_type.starts_with("TIMESTAMP")
 }
@@ -376,12 +494,23 @@ pub fn lossy_reads(
     }
     let mut reads = columns_read(&rule.check);
     let participants: BTreeSet<String> = reads.iter().map(|(binding, _)| binding.clone()).collect();
+    // A predicate across bindings joins their rows on the keys' exact text where a key is a
+    // `DECIMAL` (bd-7k7), so rounding cannot touch that join.
+    let joined = matches!(rule.check, Check::Predicate { .. }) && participants.len() > 1;
     for binding in declared {
         if participants.contains(&binding.name) {
+            let loaded = registry.get(&binding.name);
+            let joined_exactly = |key: &str| {
+                joined
+                    && loaded
+                        .and_then(|loaded| loaded.column(key))
+                        .is_some_and(|column| column.data_type.starts_with("DECIMAL"))
+            };
             reads.extend(
                 binding
                     .key_fields
                     .iter()
+                    .filter(|key| !joined_exactly(key))
                     .map(|key| (binding.name.clone(), key.clone())),
             );
         }

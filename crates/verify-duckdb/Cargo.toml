@@ -19,7 +19,7 @@ path = "../../tests/lock_integration.rs"
 [dependencies]
 duckdb = { version = "1.4.4", features = ["json", "parquet"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 blake3 = "1.8"
 cmdrvl-core.workspace = true
 # Shared reader for Excel bindings. Pinned by rev; zstd (a C dependency for Parquet) is not

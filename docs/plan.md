@@ -1080,9 +1080,19 @@ surviving orders give some value two different days, or if the day they give is
 not the day the typed reading holds. Nothing carries from one column or file to
 another.
 
+JSON, JSON Lines and Parquet carry types, and are checked only for numbers that
+loading cannot keep (interim, until numbers load exactly): a `DOUBLE` column is
+unreliable if the file holds a number whose nearest double does not print back
+as the same decimal, and so is a Parquet `DECIMAL` column of scale above 0
+holding such a value. JSON numbers are read from the file's own text; where that
+text cannot be matched to the relation's columns, each `DOUBLE` column is
+unreliable. `DECIMAL`s nested in lists or structs are not checked.
+
 A run that would PASS refuses with `E_UNRELIABLE_COLUMN` if a PASS would depend
 on such a column. A `predicate` or portable rule depends on the columns it names
 and the key fields of the bindings it reads; `row_count` depends on none. A
+predicate across bindings does not depend on a `DECIMAL` key field it only joins
+on, because that join uses the decimal's exact text. A
 `query_zero_rows` rule depends on every loaded column, because SQL can read any
 loaded table. A FAIL or any other refusal is left as it is, and no value is read
 differently. A run that fails keeps its report, including a passing result for a
