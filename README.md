@@ -564,6 +564,11 @@ These are on `main` and not in a release yet. Call them out in the next release 
 - **One new refusal.** An integer is not compared with a fraction-form number of magnitude 2^53 or more that it rounds to, for example `9007199254740993` against `9007199254740992.0`, because that number may already have been rounded. Predicates report `E_BAD_EXPR`; `verify run` reports `E_BAD_CONSTRAINTS` for an aggregate threshold.
 - **Still passes, although the rule is false:** two decimals that were already rounded to one value when they were read, such as `DECIMAL` values with more digits than a floating-point number holds, and a `foreign_key` between two such columns.
 
+#### One-step `--key` must name a column
+
+- Where the rules declare no `key_fields`, a `--key` that names no column of the data now refuses with `E_FIELD_NOT_FOUND`, and an empty `--key=` with `E_BAD_CONSTRAINTS`. 0.8.0 could pass both.
+- **Not covered:** `key_fields` written in the rules themselves that name no column can still pass when no rule needs a key.
+
 #### JSON and JSON Lines text is compared as written
 
 `verify` 0.8.0 reads some JSON and JSON Lines strings as dates, times or UUIDs, so two different strings can compare equal. Its `eq` **passes** between `Infinity` in one file and `infinity` in another, between `2024-1-5` and `2024-01-05`, and between `10:00:00` and `10:00:00.000`. Now `eq`, `ne`, `in`, `unique` and `foreign_key` compare the text of such strings, except in the cases under "Still passes" below. CSV values are not changed by this.

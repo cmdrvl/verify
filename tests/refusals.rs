@@ -510,3 +510,41 @@ fn cli_key_that_agrees_or_supplies_a_key_still_evaluates() {
 
     std::fs::remove_dir(directory).ok();
 }
+
+/// Where authoring declares no key, a `--key` that names no column of the data cannot key
+/// anything, so it refuses even when no rule would have needed it (bd-rky).
+#[test]
+fn cli_key_that_names_no_column_refuses() {
+    let directory = reserve_temp_directory("verify-refusal-key-missing")
+        .expect("temporary directory should be reserved");
+    let unkeyed = keyed_authoring("{}");
+
+    let mut wrong = Vec::new();
+    for (key, expected) in [
+        ("no_such_column", "E_FIELD_NOT_FOUND"),
+        ("ID", "E_FIELD_NOT_FOUND"),
+        (" id", "E_FIELD_NOT_FOUND"),
+        ("", "E_BAD_CONSTRAINTS"),
+    ] {
+        let (code, report) = one_step(&directory, "rules.yaml", &unkeyed, Some(key));
+        if code != Some(2) || report["refusal"]["code"] != expected {
+            wrong.push(format!(
+                "--key {key:?}: exit {code:?}, outcome {}, code {}",
+                report["outcome"], report["refusal"]["code"]
+            ));
+            continue;
+        }
+        let detail = &report["refusal"]["detail"];
+        if key.is_empty() {
+            assert_eq!(detail["reason"], "empty_key_fields", "{report}");
+        } else {
+            assert_eq!(
+                detail,
+                &serde_json::json!({ "binding": "input", "cli_key_field": key })
+            );
+        }
+    }
+
+    std::fs::remove_dir(directory).ok();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

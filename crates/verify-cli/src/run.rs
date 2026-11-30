@@ -330,11 +330,23 @@ fn run_shortcut_inner(
 
     // 2. --key supplies key_fields only where authoring declared none. One that disagrees
     //    with authored key_fields is refused: it never rewrites the authored contract.
+    let mut supplied_key = None;
     if let Some(key) = &args.key
         && let Some(binding) = constraints.bindings.first_mut()
     {
         if binding.key_fields.is_empty() {
+            if key.is_empty() {
+                let detail = json!({ "binding": binding.name, "reason": "empty_key_fields" });
+                return Err(batch_refusal_ctx(
+                    &constraints.constraint_set_id,
+                    &constraint_hash(&constraints),
+                    RefusalCode::BadConstraints,
+                    "--key must name a column".to_owned(),
+                    detail,
+                ));
+            }
             binding.key_fields = vec![key.clone()];
+            supplied_key = Some(key);
         } else if binding.key_fields != std::slice::from_ref(key) {
             let detail = json!({
                 "binding": binding.name,
@@ -384,6 +396,22 @@ fn run_shortcut_inner(
     let strings = StringReading::new(inputs.clone(), limits);
     let context = prepare_batch_context(&constraints, inputs, limits)
         .map_err(|error| load_refusal(&constraints, &constraint_hash, &error))?;
+
+    // A key from the command line must name a column, even if no rule would come to use it.
+    if let Some(column) = supplied_key
+        && context
+            .bindings()
+            .get(&binding_name)
+            .is_some_and(|loaded| loaded.column(column).is_none())
+    {
+        return Err(batch_refusal_ctx(
+            &constraints.constraint_set_id,
+            &constraint_hash,
+            RefusalCode::FieldNotFound,
+            format!("--key {column} names no column of binding {binding_name}"),
+            json!({ "binding": binding_name, "cli_key_field": column }),
+        ));
+    }
 
     // 7. Optional lock verification.
     let lock_results = verify_locks_if_present(
