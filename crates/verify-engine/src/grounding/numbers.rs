@@ -949,9 +949,9 @@ fn link(document: &Document<'_>, tokens: &mut [NumberToken]) {
     }
 }
 
-/// Where the scale a stretch of text between two tables states begins: at the start of its
-/// first block that states one. `None` if the stretch states none. A scale split between two
-/// blocks is in no block, so it begins with the stretch.
+/// Where the reach of a scale stated in a stretch of text between two tables starts: with
+/// the first block that states one. `None` if the stretch states none. A scale split between
+/// two blocks is in no block, so its reach starts with the stretch.
 fn scale_stated_from(text: &str, breaks: &[TagBreak], start: usize, end: usize) -> Option<usize> {
     if !declares_scale(&text[start..end]) {
         return None;
