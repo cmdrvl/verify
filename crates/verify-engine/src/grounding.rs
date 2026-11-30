@@ -673,6 +673,8 @@ struct NormalizedText {
     text: String,
     origins: Vec<RawSpan>,
     breaks: Vec<TagBreak>,
+    /// The byte ranges of `text` inside a `table` element, outermost ones only.
+    tables: Vec<(usize, usize)>,
 }
 
 impl NormalizedText {
@@ -699,9 +701,27 @@ struct NormalizedBuilder {
     breaks: Vec<TagBreak>,
     /// A separating tag is part of the pending whitespace; `true` if it was `sup` or `sub`.
     pending_break: Option<bool>,
+    tables: Vec<(usize, usize)>,
+    /// How many `table` elements are open, and where the outermost began.
+    table_depth: usize,
+    table_start: usize,
 }
 
 impl NormalizedBuilder {
+    fn table_tag(&mut self, closing: bool) {
+        if !closing {
+            if self.table_depth == 0 {
+                self.table_start = self.text.len();
+            }
+            self.table_depth += 1;
+        } else if self.table_depth > 0 {
+            self.table_depth -= 1;
+            if self.table_depth == 0 {
+                self.tables.push((self.table_start, self.text.len()));
+            }
+        }
+    }
+
     /// A tag (or a skipped element) that separates the text on either side of it.
     fn separate(&mut self, origin: RawSpan, raised: bool) {
         self.push(' ', origin);
@@ -740,11 +760,16 @@ impl NormalizedBuilder {
         self.origins.push(origin);
     }
 
-    fn finish(self) -> NormalizedText {
+    fn finish(mut self) -> NormalizedText {
+        // A table left open runs to the end of the document.
+        if self.table_depth > 0 {
+            self.tables.push((self.table_start, self.text.len()));
+        }
         NormalizedText {
             text: self.text,
             origins: self.origins,
             breaks: self.breaks,
+            tables: self.tables,
         }
     }
 }
@@ -842,7 +867,7 @@ impl PreparedDocument {
         let normalized = normalize_html(&document.bytes);
         let tokens = normalized
             .as_ref()
-            .map(|document| numbers::tokens(&document.text, &document.breaks))
+            .map(|document| numbers::tokens(&document.text, &document.breaks, &document.tables))
             .unwrap_or_default();
         let markers = normalized
             .as_ref()
@@ -1062,6 +1087,9 @@ fn normalize_html(bytes: &[u8]) -> Option<NormalizedText> {
             && let Some(end) = find_tag_end(source, index)
         {
             let name = tag_name(&source[index..end]);
+            if name == "table" && !source[index..end].ends_with("/>") {
+                builder.table_tag(source[index..end].starts_with("</"));
+            }
             if !INLINE_TAGS.contains(&name.as_str()) {
                 let raised = name == "sup" || name == "sub";
                 builder.separate(RawSpan { start: index, end }, raised);

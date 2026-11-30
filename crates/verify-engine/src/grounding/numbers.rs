@@ -949,8 +949,67 @@ fn link(document: &Document<'_>, tokens: &mut [NumberToken]) {
     }
 }
 
+/// Where the scale a stretch of text between two tables states begins: at the start of its
+/// first block that states one. `None` if the stretch states none. A scale split between two
+/// blocks is in no block, so it begins with the stretch.
+fn scale_stated_from(text: &str, breaks: &[TagBreak], start: usize, end: usize) -> Option<usize> {
+    if !declares_scale(&text[start..end]) {
+        return None;
+    }
+    // Breaks are in document order; each is the space between two blocks.
+    let first = breaks.partition_point(|tag| tag.offset <= start);
+    let mut block = start;
+    for cut in breaks[first..]
+        .iter()
+        .map(|tag| tag.offset)
+        .take_while(|offset| *offset < end)
+        .chain([end])
+    {
+        if declares_scale(&text[block..cut]) {
+            return Some(block);
+        }
+        block = cut;
+    }
+    Some(start)
+}
+
+/// In a document with tables, the ranges a declared scale reaches. `None` if there is no
+/// table, or no declaration can be placed: then it may reach anything.
+///
+/// A scale stated outside a table reaches from the block that states it through the next
+/// table, which that block may be introducing, or to the end if no table follows. Every
+/// table is reached, whether or not it states a scale itself, because a statement continued
+/// in a second table often does not repeat it.
+fn table_scale_reach(
+    text: &str,
+    breaks: &[TagBreak],
+    tables: &[(usize, usize)],
+) -> Option<Vec<(usize, usize)>> {
+    if tables.is_empty() {
+        return None;
+    }
+    let mut reach = Vec::with_capacity(tables.len() + 1);
+    let mut placed = false;
+    let mut stretch = 0;
+    for &(start, end) in tables {
+        let stated = scale_stated_from(text, breaks, stretch, start);
+        placed |= stated.is_some() || declares_scale(&text[start..end]);
+        reach.push((stated.unwrap_or(start), end));
+        stretch = end;
+    }
+    if let Some(from) = scale_stated_from(text, breaks, stretch, text.len()) {
+        placed = true;
+        reach.push((from, text.len()));
+    }
+    placed.then_some(reach)
+}
+
 /// Every number in `text`, in order.
-pub(super) fn tokens(text: &str, breaks: &[TagBreak]) -> Vec<NumberToken> {
+pub(super) fn tokens(
+    text: &str,
+    breaks: &[TagBreak],
+    tables: &[(usize, usize)],
+) -> Vec<NumberToken> {
     let document = Document::new(text);
     let mut found = Vec::new();
     let mut index = 0;
@@ -982,8 +1041,16 @@ pub(super) fn tokens(text: &str, breaks: &[TagBreak]) -> Vec<NumberToken> {
     }
 
     if declares_scale(text) {
+        let reach = table_scale_reach(text, breaks, tables);
         for token in &mut found {
-            if !token.scaled {
+            let reached = reach.as_ref().is_none_or(|ranges| {
+                // The ranges are in document order and do not overlap.
+                let next = ranges.partition_point(|(_, end)| *end <= token.start);
+                ranges
+                    .get(next)
+                    .is_some_and(|(from, _)| *from <= token.start)
+            });
+            if !token.scaled && reached {
                 token.value = None;
             }
         }

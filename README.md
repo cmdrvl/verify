@@ -458,7 +458,11 @@ The binary describes its own inputs, with no other arguments needed: `verify gro
 **Numbers.** A numeric claim passes only when all of these hold:
 
 - The quote contains exactly one number. Digits that are part of a name (`Q3`, `10-K`, `10-year`, `3.5x`) do not count. No number is `E_NUMBER_NOT_IN_SPAN`; several, including a date beside an amount, is `E_NUMBER_UNBOUND`. Quote less text.
-- Its value, sign and scale can be read from the document around it, not just from the quote. Otherwise it is `E_NUMBER_UNBOUND`. This covers, among others: parentheses; a spaced or ambiguous dash; `MM`, `mil`, `hundred` and other magnitudes that no claim scale expresses; a lone `M` (`$8M`: thousands to some writers, millions to others), `B` or `T`, or `k` without a currency; `tn` without a currency (it may be tonnes); billions and trillions in a document that also uses a long-scale word (`milliard`, which covers `Milliarde` and `Milliarden`, or `Billionen`, `billones` or `billón`); ranges, lists that share a scale, dates, ratios and fractions; unusual digit grouping; a footnote or exponent beside the digits; a scale in another HTML element; and, for a number with no scale of its own, any document that declares one ("in thousands", "US$'000").
+- Its value, sign and scale can be read from the document around it, not just from the quote. Otherwise it is `E_NUMBER_UNBOUND`. This covers, among others: parentheses; a spaced or ambiguous dash; `MM`, `mil`, `hundred` and other magnitudes that no claim scale expresses; a lone `M` (`$8M`: thousands to some writers, millions to others), `B` or `T`, or `k` without a currency; `tn` without a currency (it may be tonnes); billions and trillions in a document that also uses a long-scale word (`milliard`, which covers `Milliarde` and `Milliarden`, or `Billionen`, `billones` or `billón`); ranges, lists that share a scale, dates, ratios and fractions; unusual digit grouping; a footnote or exponent beside the digits; a scale in another HTML element; and, for a number with no scale of its own, a stated scale that reaches it ("in thousands", "US$'000"; see below).
+- **Where a stated scale reaches.** In a document without a `table` element, such as plain text, it reaches every number. In a document with tables:
+  - every table is reached, whether or not it states a scale itself, because a statement continued in a second table often does not repeat it;
+  - a scale stated outside a table reaches from the element that states it through the end of the next table, which takes in a heading or caption above a table. With no table after it, it reaches to the end of the document;
+  - other text is not reached, so `310` in `our portfolio included 310 data centers` can pass in a filing whose statements are in thousands. A number with its own scale word, percent sign or basis points is never affected.
 - The value matches in exact decimal arithmetic, and a percentage or basis-point figure is claimed as `percent` or `bps` (a plain quantity is not). Otherwise `E_SCALE_MISMATCH`. The claim's `scale` is `units`, `thousands`, `millions`, `billions`, `trillions`, `percent` or `bps`, and any equivalent one matches: `$1.3 billion` passes as 1300 `millions`. The document's `billion`, `billions`, `bn`, `trillion`, `trillions` and `trn` are read as the English short scale, and `tn` only next to a currency.
 - If the claim has a `unit`, the document states that unit on the number itself: otherwise `E_UNIT_NOT_ESTABLISHED`. A currency code or `US$` establishes `USD`; `€`, `£`, `₹` and the currency names next to a number establish theirs. **A bare `$` does not establish `USD`** (or any other dollar): claim `"unit":"$"` for it. `¥` works the same way. A sign with other letters joined to it (`E£`, `CN¥`, `Cdn.$`, `U.S.$`) is not the plain currency and establishes none of these. A spaced prefix (`US $`, `CA $`) establishes no unit by itself, neither a bare `$` nor a code, because the words in front of a `$` may be prose; with a matching code on the same number (`CA $41.2 million CAD`) that code is established. Besides currencies, only `percent`/`%` and `bps` can be established; other units, such as `shares`, do not pass.
 
@@ -476,6 +480,13 @@ Currency:
 - **A quote with no digits may end just after the `$`** in `$US` or `$CAD`.
 - **`Rs.` is not recognised as a currency,** so `41.2 million` can be quoted from `Rs.41.2 million`.
 - **A currency name that does not follow a number can be cut:** `Amounts are in Canadian` passes against `Amounts are in Canadian dollars.`
+
+Scales:
+
+- **A scale stated in text stops at the next table.** After `<p>All amounts below are in thousands.</p>`, a table, and then `<p>Cash 412</p>`, a claim of 412 `units` passes. 0.9.0 refused it. Reading how far a sentence reaches would take guesses about its wording.
+- **A note under a table does not reach the text above that table.**
+- **Text outside tables is taken at face value.** In a filing whose tables are in thousands, prose that gives an amount in thousands without saying so passes as `units`.
+- **Only `table` elements count.** Figures laid out as a table with other elements are text: they are reached only as described above.
 
 Words and meaning:
 

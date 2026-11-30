@@ -2600,3 +2600,199 @@ fn ambiguous_claim_scales_and_overflow_are_refused() {
     let line = r#"{"claim_id":"c","source":"filing","quote":"x","value":99999999999999999999999999999,"scale":"trillions"}"#;
     assert!(parse_claims_jsonl(line.as_bytes()).is_err());
 }
+
+/// A filing whose financial statements declare a scale in the caption above a table, with
+/// `prose` in an earlier section.
+macro_rules! filing {
+    ($prose:expr) => {
+        concat!(
+            "<html><body><h2>Item 2</h2>",
+            $prose,
+            "<h2>Item 8</h2><p>(in thousands)</p>",
+            "<table><tr><td>Total revenue</td><td>336,637</td></tr></table></body></html>"
+        )
+    };
+}
+
+/// bd-s3k: a scale stated by a table or its caption does not unbind prose outside it.
+#[test]
+fn a_table_scale_does_not_unbind_prose_outside_the_table() {
+    assert_all_pass(&[
+        case(
+            "scale in the caption",
+            filing!("<p>our portfolio included 310 data centers</p>"),
+            "our portfolio included 310 data centers",
+            n("310", "units"),
+        ),
+        case(
+            "scale in a header cell",
+            "<p>our portfolio included 310 data centers</p><h2>Item 8</h2>\
+             <table><tr><th>(in thousands)</th></tr><tr><td>336,637</td></tr></table>",
+            "our portfolio included 310 data centers",
+            n("310", "units"),
+        ),
+        case(
+            "prose after the table",
+            "<p>($ in millions)</p><table><tr><td>412</td></tr></table>\
+             <p>Item 9</p><p>We had 4,850 employees.</p>",
+            "We had 4,850 employees",
+            n("4850", "units"),
+        ),
+        case(
+            "a caption that states no scale is prose",
+            "<table><tr><td>(in thousands)</td></tr></table>\
+             <p>The 12 sites are listed below.</p><table><tr><td>a</td></tr></table>",
+            "The 12 sites",
+            n("12", "units"),
+        ),
+        case(
+            "an amount with its own scale",
+            filing!("<p>Debt was $4.2 billion.</p>"),
+            "$4.2 billion",
+            n("4.2", "billions"),
+        ),
+        case(
+            "a percentage",
+            filing!("<p>The rate was 5.25% then.</p>"),
+            "5.25%",
+            n("5.25", "percent"),
+        ),
+    ]);
+}
+
+/// bd-s3k: every figure a declared scale could apply to stays unbound.
+#[test]
+fn a_declared_scale_still_unbinds_what_it_could_apply_to() {
+    let captioned = filing!("<p>our portfolio included 310 data centers</p>");
+    assert_none_pass(&[
+        case(
+            "bare cell as units",
+            captioned,
+            "336,637",
+            n("336637", "units"),
+        ),
+        case(
+            "bare cell as thousands",
+            captioned,
+            "336,637",
+            n("336637", "thousands"),
+        ),
+        case(
+            "cell under a header-cell scale",
+            "<table><tr><th>(in thousands)</th></tr><tr><td>336,637</td></tr></table>",
+            "336,637",
+            n("336637", "units"),
+        ),
+        // A statement continued in a second table often does not repeat its scale, so no
+        // table of a document that declares one is freed.
+        case(
+            "a later table that does not repeat the scale",
+            "<p>(in thousands)</p><table><tr><td>1</td></tr></table>\
+             <p>Continued</p><table><tr><td>336,637</td></tr></table>",
+            "336,637",
+            n("336637", "units"),
+        ),
+        case(
+            "scale two blocks above the table",
+            "<p>(in thousands)</p><p>The table follows.</p>\
+             <table><tr><td>336,637</td></tr></table>",
+            "336,637",
+            n("336637", "units"),
+        ),
+        case(
+            "text of a nested table",
+            "<p>(in thousands)</p><table><tr><td><table><tr><td>a</td></tr></table>\
+             <p>Owned 310 sites</p></td></tr></table>",
+            "Owned 310 sites",
+            n("310", "units"),
+        ),
+        case(
+            "text after a table left open",
+            "<p>(in thousands)</p><table><tr><td>a</td></tr><p>Owned 310 sites</p>",
+            "Owned 310 sites",
+            n("310", "units"),
+        ),
+        case(
+            "a number in the caption itself",
+            "<p>(in thousands) Cash 412</p><table><tr><td>a</td></tr></table>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        // A scale stated in prose, not for one table, still reaches prose.
+        case(
+            "scale stated in prose, with a table elsewhere",
+            "<p>Amounts are in thousands unless noted.</p><p>Overview</p><p>Cash 412</p>\
+             <table><tr><td>a</td></tr></table>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "scale stated below the last table",
+            "<table><tr><td>1</td></tr></table><p>(in thousands)</p><p>Cash 412</p>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "a long paragraph that introduces a table",
+            "<p>The following table, which leaves out share data and ratios and anything \
+             that a particular note, schedule or exhibit accompanying these statements \
+             says otherwise about, presents our results for the year (in thousands of \
+             dollars).</p><p>Results</p><p>Cash 412</p><table><tr><td>a</td></tr></table>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "a scale split between two blocks",
+            "<p>($ in</p><p>millions)</p><p>Cash 412</p><table><tr><td>a</td></tr></table>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "markup with no table",
+            "<div>($ in millions)</div><div>Cash 412</div>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "a closing tag with no table",
+            "<p>($ in millions)</p></table><p>Cash 412</p>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "plain text",
+            "Amounts in thousands. Cash 412",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "a prose count claimed in thousands",
+            captioned,
+            "included 310 data centers",
+            n("310", "thousands"),
+        ),
+    ]);
+}
+
+/// bd-s3k, a known limit: a scale stated in text reaches forward to the next table and no
+/// further. These claims PASS although the writer may have meant the scale to cover them.
+/// Reading how far a sentence reaches would take guesses about its wording. The README
+/// states this limit.
+#[test]
+fn known_limit_a_scale_stated_in_text_does_not_reach_past_the_next_table() {
+    assert_all_pass(&[
+        case(
+            "a statement meant for all that follows",
+            "<p>All amounts below are in thousands.</p>\
+             <table><tr><td>a</td></tr></table><p>Cash 412</p>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+        case(
+            "a note under a table about text before it",
+            "<p>Cash 412</p><table><tr><td>1</td></tr></table><p>(in thousands)</p>",
+            "Cash 412",
+            n("412", "units"),
+        ),
+    ]);
+}
