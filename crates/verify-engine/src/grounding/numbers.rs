@@ -1045,10 +1045,10 @@ pub(super) fn tokens(
         for token in &mut found {
             let reached = reach.as_ref().is_none_or(|ranges| {
                 // The ranges are in document order and do not overlap.
-                let next = ranges.partition_point(|(_, end)| *end <= token.start);
+                let next = ranges.partition_point(|(_, end)| token.start >= *end);
                 ranges
                     .get(next)
-                    .is_some_and(|(from, _)| *from <= token.start)
+                    .is_some_and(|(from, _)| token.start >= *from)
             });
             if !token.scaled && reached {
                 token.value = None;
