@@ -20,7 +20,7 @@ use verify_core::{
 };
 use verify_duckdb::{
     BatchBindingError, BatchBindingInput, BatchBindingLimits, BatchContext, BindingPredicateError,
-    BindingRegistry, LookalikeColumns, StringKeys, duckdb_cell_to_protocol,
+    BindingRegistry, LockError, LookalikeColumns, StringKeys, duckdb_cell_to_protocol,
     duckdb_type_is_temporal, evaluate_binding_predicate, execute_query_rules, lossy_reads,
     prepare_batch_context, prepare_string_context, query_cells, quote_identifier, verify_locks,
 };
@@ -166,7 +166,7 @@ pub fn execute(args: RunArgs) -> RunCommandResult {
             return result;
         }
     };
-    let mut report = run_batch(&args);
+    let mut report = run_batch(&args, key.as_ref());
     redact_unless_explicit(&mut report, &args.common, key.as_ref());
     let mut result = report_to_result(report, args.common.json, args.common.sample_affected);
     append_witness_for_run(&args, &mut result);
@@ -183,7 +183,7 @@ pub fn execute_shortcut(args: ShortcutArgs) -> RunCommandResult {
             return result;
         }
     };
-    let mut report = run_shortcut(&args);
+    let mut report = run_shortcut(&args, key.as_ref());
     redact_unless_explicit(&mut report, &args.common, key.as_ref());
     let mut result = report_to_result(report, args.common.json, args.common.sample_affected);
     append_witness_for_shortcut(&args, &mut result);
@@ -232,13 +232,16 @@ pub(crate) fn redaction_key_refusal(error: KeyError) -> VerifyReport {
 // Batch run path  (verify run <compiled> --bind name=path ...)
 // ---------------------------------------------------------------------------
 
-fn run_batch(args: &RunArgs) -> VerifyReport {
-    match run_batch_inner(args) {
+fn run_batch(args: &RunArgs, key: Option<&RedactionKey>) -> VerifyReport {
+    match run_batch_inner(args, key) {
         Ok(report) | Err(report) => report,
     }
 }
 
-fn run_batch_inner(args: &RunArgs) -> Result<VerifyReport, VerifyReport> {
+fn run_batch_inner(
+    args: &RunArgs,
+    key: Option<&RedactionKey>,
+) -> Result<VerifyReport, VerifyReport> {
     // 1. Read compiled constraints from disk.
     let constraint_bytes = std::fs::read(&args.compiled_constraints).map_err(|error| {
         batch_refusal(
@@ -291,7 +294,8 @@ fn run_batch_inner(args: &RunArgs) -> Result<VerifyReport, VerifyReport> {
 
     // 7. Optional lock verification.
     let lock_results = verify_locks_if_present(
-        &args.common.locks,
+        &args.common,
+        key,
         context.bindings(),
         &constraints.constraint_set_id,
         &constraint_hash,
@@ -311,13 +315,16 @@ fn run_batch_inner(args: &RunArgs) -> Result<VerifyReport, VerifyReport> {
 // Shortcut path  (verify <dataset> --rules <authoring> [--key col])
 // ---------------------------------------------------------------------------
 
-fn run_shortcut(args: &ShortcutArgs) -> VerifyReport {
-    match run_shortcut_inner(args) {
+fn run_shortcut(args: &ShortcutArgs, key: Option<&RedactionKey>) -> VerifyReport {
+    match run_shortcut_inner(args, key) {
         Ok(report) | Err(report) => report,
     }
 }
 
-fn run_shortcut_inner(args: &ShortcutArgs) -> Result<VerifyReport, VerifyReport> {
+fn run_shortcut_inner(
+    args: &ShortcutArgs,
+    key: Option<&RedactionKey>,
+) -> Result<VerifyReport, VerifyReport> {
     // 1. Compile authoring YAML/SQL into a ConstraintSet.
     let mut constraints = compile_authoring(&args.rules)?;
 
@@ -380,7 +387,8 @@ fn run_shortcut_inner(args: &ShortcutArgs) -> Result<VerifyReport, VerifyReport>
 
     // 7. Optional lock verification.
     let lock_results = verify_locks_if_present(
-        &args.common.locks,
+        &args.common,
+        key,
         context.bindings(),
         &constraints.constraint_set_id,
         &constraint_hash,
@@ -1154,25 +1162,36 @@ fn parse_bind_args(binds: &[String]) -> Result<Vec<BatchBindingInput>, String> {
 }
 
 fn verify_locks_if_present(
-    locks: &[PathBuf],
+    common: &CommonRunArgs,
+    key: Option<&RedactionKey>,
     registry: &BindingRegistry,
     constraint_set_id: &str,
     constraint_hash: &str,
 ) -> Result<Option<BTreeMap<String, InputVerification>>, VerifyReport> {
-    if locks.is_empty() {
+    if common.locks.is_empty() {
         return Ok(None);
     }
-    verify_locks(locks, registry).map(Some).map_err(|error| {
-        let r = error.to_refusal();
-        VerifyReport::refusal(
-            ExecutionMode::Batch,
-            constraint_set_id,
-            constraint_hash,
-            r.code,
-            r.message,
-            error.detail(),
-        )
-    })
+    verify_locks(&common.locks, registry)
+        .map(Some)
+        .map_err(|error| {
+            // Why a lock was refused can quote it (bd-4iv). The message is built from this text.
+            let error = match error {
+                LockError::BadLock { path, detail } if !common.explicit => LockError::BadLock {
+                    path,
+                    detail: crate::redact::lock_error_detail(&detail, key),
+                },
+                other => other,
+            };
+            let r = error.to_refusal();
+            VerifyReport::refusal(
+                ExecutionMode::Batch,
+                constraint_set_id,
+                constraint_hash,
+                r.code,
+                r.message,
+                error.detail(),
+            )
+        })
 }
 
 fn batch_refusal(code: RefusalCode, message: String, detail: Value) -> VerifyReport {

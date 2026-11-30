@@ -46,6 +46,13 @@
 //! files and all eight witness `output_hash` values, and it wrote a report back only after
 //! reproducing that report's recorded bytes.
 //!
+//! Two of those 105 cases changed again when a refused lock stopped being quoted in default
+//! output (bd-4iv): "run lock: md5 candidate" and "run lock: no prefix candidate". 0.7.6 printed
+//! the whole recorded digest, as ` in '<value>'`, in the refusal's message and again in its
+//! detail. Without a key, as both cases run, those words are now left out. Each new expectation
+//! was edited by hand from that rule, removing them from the two fields and changing nothing
+//! else; none of it was recorded from the code under test. Their exit codes are unchanged.
+//!
 //! In witness lines `id`, `binary_hash`, `ts` and the tool version vary, so they are masked.
 //! The `id` is checked separately: it is FNV-1a 64 of the line with the `id` left empty.
 

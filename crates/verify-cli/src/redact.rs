@@ -236,6 +236,151 @@ fn redact_drift(refusal: &mut Refusal, key: Option<&RedactionKey>) {
     };
 }
 
+/// What stands in default output for text that may quote a lock file.
+const WITHHELD: &str = "details withheld, as they may quote the lock; --explicit shows them";
+
+/// The messages of `serde_json` that are fixed words: they carry no text from the document.
+const FIXED_PARSE_MESSAGES: [&str; 23] = [
+    "EOF while parsing a list",
+    "EOF while parsing an object",
+    "EOF while parsing a string",
+    "EOF while parsing a value",
+    "expected `:`",
+    "expected `,` or `]`",
+    "expected `,` or `}`",
+    "expected ident",
+    "expected value",
+    "expected `\"`",
+    "invalid escape",
+    "invalid number",
+    "number out of range",
+    "invalid unicode code point",
+    "control character (\\u0000-\\u001F) found while parsing a string",
+    "key must be a string",
+    "invalid value: expected key to be a number in quotes",
+    "float key must be finite (got NaN or +/-inf)",
+    "lone leading surrogate in hex escape",
+    "trailing comma",
+    "trailing characters",
+    "unexpected end of hex escape",
+    "recursion limit exceeded",
+];
+
+/// The fields of a lock that a "missing field" or "duplicate field" message can name.
+const LOCK_FIELDS: [&str; 5] = ["version", "members", "path", "bytes_hash", "content_hash"];
+
+/// What default output prints of the text saying why a lock was refused (bd-4iv). That text
+/// can quote the lock, and a lock can record an unkeyed hash of the file being checked.
+///
+/// This reads wording, so it fails closed: only the shapes below are printed, each as far as
+/// it is known to quote no digest, and any other text is withheld whole. A member's path is
+/// printed, as it always was.
+pub fn lock_error_detail(detail: &str, key: Option<&RedactionKey>) -> String {
+    unsupported_digest(detail, key)
+        .or_else(|| lock_version(detail))
+        .or_else(|| member_message(detail))
+        .or_else(|| parse_error(detail))
+        .unwrap_or_else(|| WITHHELD.to_owned())
+}
+
+/// `run` quoting a recorded digest it cannot use. The whole recorded text goes: it may be
+/// anything. If the words around it occur twice, where it ends is unknown.
+fn unsupported_digest(detail: &str, key: Option<&RedactionKey>) -> Option<String> {
+    const BEFORE: &str = "unsupported hash algorithm";
+    const BETWEEN: &str = "' for member ";
+    const AFTER: &str = "; expected sha256: or blake3:";
+    let body = detail
+        .strip_prefix(BEFORE)?
+        .strip_prefix(" in '")?
+        .strip_suffix(AFTER)?;
+    if body.matches(BETWEEN).count() != 1 {
+        return None;
+    }
+    let (recorded, member) = body.split_once(BETWEEN)?;
+    let quoted = keyed(key, recorded)
+        .map(|marker| format!(" in '{marker}'"))
+        .unwrap_or_default();
+    Some(format!("{BEFORE}{quoted} for member {member}{AFTER}"))
+}
+
+/// An unsupported lock version is quoted only when it reads as a version name.
+fn lock_version(detail: &str) -> Option<String> {
+    const RUN: &str = "unsupported lock version: expected lock.v0 (or deprecated lock.input.v1)";
+    let is_name = |version: &str| {
+        ["lock.v", "lock.input.v"].iter().any(|prefix| {
+            version.strip_prefix(prefix).is_some_and(|number| {
+                (1..=4).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+    };
+    if let Some(rest) = detail.strip_prefix(RUN) {
+        let version = rest.strip_prefix(", got ")?;
+        return Some(if is_name(version) {
+            detail.to_owned()
+        } else {
+            format!("{RUN} ({WITHHELD})")
+        });
+    }
+    let version = detail
+        .strip_prefix("unsupported version ")?
+        .strip_suffix("; expected lock.v0")?;
+    Some(if is_name(version) {
+        detail.to_owned()
+    } else {
+        format!("unsupported version; expected lock.v0 ({WITHHELD})")
+    })
+}
+
+/// Messages that name a member by its path and quote nothing else.
+fn member_message(detail: &str) -> Option<String> {
+    let rest = detail.strip_prefix("member ")?;
+    [
+        " has no bytes_hash",
+        " has no content_hash",
+        " has unsupported bytes_hash prefix",
+        " has malformed digest",
+    ]
+    .iter()
+    .any(|ending| rest.ends_with(ending))
+    .then(|| detail.to_owned())
+}
+
+/// A `serde_json` error: its line and column stay. Its words stay only when they are fixed;
+/// "invalid type" and "invalid value" keep those two words, as the rest quotes the document.
+fn parse_error(detail: &str) -> Option<String> {
+    let (prefix, error) = match detail.strip_prefix("invalid JSON: ") {
+        Some(error) => ("invalid JSON: ", error),
+        None => ("", detail),
+    };
+    let (words, position) = error.rsplit_once(" at line ")?;
+    let (line, column) = position.split_once(" column ")?;
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if !is_number(line) || !is_number(column) {
+        return None;
+    }
+    let names_a_lock_field = ["missing field `", "duplicate field `"]
+        .iter()
+        .any(|before| {
+            words
+                .strip_prefix(before)
+                .and_then(|rest| rest.strip_suffix('`'))
+                .is_some_and(|field| LOCK_FIELDS.contains(&field))
+        });
+    if FIXED_PARSE_MESSAGES.contains(&words) || names_a_lock_field {
+        return Some(detail.to_owned());
+    }
+    let position = format!("at line {line} column {column}");
+    Some(
+        match ["invalid type", "invalid value"]
+            .into_iter()
+            .find(|kind| words.starts_with(&format!("{kind}: ")))
+        {
+            Some(kind) => format!("{prefix}{kind} {position} ({WITHHELD})"),
+            None => format!("{prefix}parse error {position} ({WITHHELD})"),
+        },
+    )
+}
+
 /// Replace every value inside any object stored under a field named `key`.
 fn redact_key_objects(value: &mut Value, marker: &mut Marker<'_>) {
     match value {
@@ -455,6 +600,66 @@ mod tests {
         assert!(
             text.contains(HMAC_PREFIX) && !text.contains(REF_PREFIX),
             "{text}"
+        );
+    }
+
+    /// Lock refusals are read by their wording. A wording that changed, or one that can be
+    /// read two ways, must print nothing it quotes.
+    #[test]
+    fn changed_or_odd_lock_wording_never_shows_what_it_quotes() {
+        let key = RedactionKey::from_env_value(Some("0123456789abcdef".into()))
+            .unwrap()
+            .unwrap();
+        for odd in [
+            // The unsupported-digest message with each fixed part changed in turn.
+            "unsupported digest algorithm in 'md5:CANARY' for member a.csv; expected sha256: or blake3:",
+            "unsupported hash algorithm in \"md5:CANARY\" for member a.csv; expected sha256: or blake3:",
+            "unsupported hash algorithm in 'md5:CANARY' for file a.csv; expected sha256: or blake3:",
+            "unsupported hash algorithm in 'md5:CANARY' for member a.csv; expected sha256:",
+            "unsupported hash algorithm in 'md5:CANARY' for member a.csv; expected sha256: or blake3: ",
+            "error: unsupported hash algorithm in 'md5:CANARY' for member a.csv; expected sha256: or blake3:",
+            // The delimiter twice: in the member path, then in the recorded value.
+            "unsupported hash algorithm in 'md5:CANARY' for member x' for member y; expected sha256: or blake3:",
+            "unsupported hash algorithm in 'x' for member md5:CANARY' for member a.csv; expected sha256: or blake3:",
+            // Other lock messages, reworded.
+            "unsupported lock version md5:CANARY",
+            "unsupported lock version: expected lock.v0 (or deprecated lock.input.v1): md5:CANARY",
+            "unsupported version md5:CANARY",
+            "member a.csv has bytes_hash md5:CANARY",
+            // Parse errors without a usable position, or with words that are not fixed.
+            "invalid type: string \"CANARY\", expected a sequence",
+            "invalid type: string \"CANARY\", expected a sequence at line one column 2",
+            "unknown variant `CANARY` at line 1 column 2",
+            "expected value CANARY at line 1 column 2",
+            "missing field `CANARY` at line 1 column 2",
+            "string \"x at line 1 column CANARY\" at line 1 column 2",
+            "invalid JSON: CANARY",
+            "CANARY",
+        ] {
+            for key in [None, Some(&key)] {
+                let shown = lock_error_detail(odd, key);
+                assert!(!shown.contains("CANARY"), "{odd:?} -> {shown:?}");
+                assert!(shown.contains(WITHHELD), "{odd:?} -> {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_parse_error_position_comes_from_the_end_of_the_text() {
+        assert_eq!(
+            lock_error_detail(
+                "invalid type: string \"CANARY at line 9 column 9\", expected a sequence at line 1 column 2",
+                None,
+            ),
+            format!("invalid type at line 1 column 2 ({WITHHELD})")
+        );
+        assert_eq!(
+            lock_error_detail("invalid JSON: invalid length 1 at line 3 column 4", None),
+            format!("invalid JSON: parse error at line 3 column 4 ({WITHHELD})")
+        );
+        assert_eq!(
+            lock_error_detail("duplicate field `bytes_hash` at line 1 column 2", None),
+            "duplicate field `bytes_hash` at line 1 column 2"
         );
     }
 

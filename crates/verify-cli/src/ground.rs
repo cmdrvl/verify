@@ -100,14 +100,19 @@ pub fn execute(args: GroundArgs) -> RunCommandResult {
     let claims_hash = fs::read(args.claims_path())
         .map(|bytes| crate::run::sha256_of_bytes(&bytes))
         .unwrap_or_else(|_| "sha256:unavailable".to_owned());
-    let mut report = execute_inner(&args, &claims_hash).unwrap_or_else(|report| *report);
+    let mut report =
+        execute_inner(&args, &claims_hash, key.as_ref()).unwrap_or_else(|report| *report);
     redact_unless_explicit_ground(&mut report, args.explicit, key.as_ref());
     let mut result = report_to_result(report, args.json, None);
     append_witness(&args, &mut result);
     result
 }
 
-fn execute_inner(args: &GroundArgs, claims_hash: &str) -> Result<VerifyReport, Box<VerifyReport>> {
+fn execute_inner(
+    args: &GroundArgs,
+    claims_hash: &str,
+    key: Option<&RedactionKey>,
+) -> Result<VerifyReport, Box<VerifyReport>> {
     let claims_bytes = fs::read(args.claims_path()).map_err(|error| {
         Box::new(refusal(
             claims_hash,
@@ -135,10 +140,19 @@ fn execute_inner(args: &GroundArgs, claims_hash: &str) -> Result<VerifyReport, B
             .map_err(|(message, detail)| {
                 Box::new(refusal(claims_hash, RefusalCode::Io, message, detail))
             })?;
-        Some(
-            verify_locks(&lock_files, &documents)
-                .map_err(|error| Box::new(grounding_refusal(claims_hash, error)))?,
-        )
+        Some(verify_locks(&lock_files, &documents).map_err(|error| {
+            // Why a lock was refused can quote it (bd-4iv).
+            let error = match error {
+                GroundingError::Lock(LockError::Invalid { name, detail }) if !args.explicit => {
+                    GroundingError::Lock(LockError::Invalid {
+                        name,
+                        detail: crate::redact::lock_error_detail(&detail, key),
+                    })
+                }
+                other => other,
+            };
+            Box::new(grounding_refusal(claims_hash, error))
+        })?)
     };
 
     evaluate(&claims, &documents, claims_hash, lock_results.as_ref())

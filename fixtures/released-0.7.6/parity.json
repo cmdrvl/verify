@@ -902,7 +902,7 @@
    "witness": false,
    "expected": {
     "exit": 2,
-    "stdout": "{\"tool\":\"verify\",\"version\":\"verify.report.v1\",\"execution_mode\":\"batch\",\"outcome\":\"REFUSAL\",\"constraint_set_id\":\"parity.lock\",\"constraint_hash\":\"sha256:e7d5c871a2f1e6b3cdae66ba5a57ebe48003f9905c36d1a16c9e153907c95a27\",\"bindings\":{},\"summary\":{\"total_rules\":0,\"passed_rules\":0,\"failed_rules\":0,\"by_severity\":{\"error\":0,\"warn\":0}},\"policy_signals\":{\"severity_band\":\"CLEAN\"},\"results\":[],\"refusal\":{\"code\":\"E_IO\",\"message\":\"invalid lock file 0.lock: unsupported hash algorithm in 'md5:00000000000000000000000000000000' for member loans.csv; expected sha256: or blake3:\",\"detail\":{\"path\":\"0.lock\",\"detail\":\"unsupported hash algorithm in 'md5:00000000000000000000000000000000' for member loans.csv; expected sha256: or blake3:\"},\"next_step\":\"Check paths and file permissions.\"}}\n",
+    "stdout": "{\"tool\":\"verify\",\"version\":\"verify.report.v1\",\"execution_mode\":\"batch\",\"outcome\":\"REFUSAL\",\"constraint_set_id\":\"parity.lock\",\"constraint_hash\":\"sha256:e7d5c871a2f1e6b3cdae66ba5a57ebe48003f9905c36d1a16c9e153907c95a27\",\"bindings\":{},\"summary\":{\"total_rules\":0,\"passed_rules\":0,\"failed_rules\":0,\"by_severity\":{\"error\":0,\"warn\":0}},\"policy_signals\":{\"severity_band\":\"CLEAN\"},\"results\":[],\"refusal\":{\"code\":\"E_IO\",\"message\":\"invalid lock file 0.lock: unsupported hash algorithm for member loans.csv; expected sha256: or blake3:\",\"detail\":{\"path\":\"0.lock\",\"detail\":\"unsupported hash algorithm for member loans.csv; expected sha256: or blake3:\"},\"next_step\":\"Check paths and file permissions.\"}}\n",
     "stderr": ""
    }
   },
@@ -928,7 +928,7 @@
    "witness": false,
    "expected": {
     "exit": 2,
-    "stdout": "{\"tool\":\"verify\",\"version\":\"verify.report.v1\",\"execution_mode\":\"batch\",\"outcome\":\"REFUSAL\",\"constraint_set_id\":\"parity.lock\",\"constraint_hash\":\"sha256:e7d5c871a2f1e6b3cdae66ba5a57ebe48003f9905c36d1a16c9e153907c95a27\",\"bindings\":{},\"summary\":{\"total_rules\":0,\"passed_rules\":0,\"failed_rules\":0,\"by_severity\":{\"error\":0,\"warn\":0}},\"policy_signals\":{\"severity_band\":\"CLEAN\"},\"results\":[],\"refusal\":{\"code\":\"E_IO\",\"message\":\"invalid lock file 0.lock: unsupported hash algorithm in '0000000000000000000000000000000000000000000000000000000000000000' for member loans.csv; expected sha256: or blake3:\",\"detail\":{\"path\":\"0.lock\",\"detail\":\"unsupported hash algorithm in '0000000000000000000000000000000000000000000000000000000000000000' for member loans.csv; expected sha256: or blake3:\"},\"next_step\":\"Check paths and file permissions.\"}}\n",
+    "stdout": "{\"tool\":\"verify\",\"version\":\"verify.report.v1\",\"execution_mode\":\"batch\",\"outcome\":\"REFUSAL\",\"constraint_set_id\":\"parity.lock\",\"constraint_hash\":\"sha256:e7d5c871a2f1e6b3cdae66ba5a57ebe48003f9905c36d1a16c9e153907c95a27\",\"bindings\":{},\"summary\":{\"total_rules\":0,\"passed_rules\":0,\"failed_rules\":0,\"by_severity\":{\"error\":0,\"warn\":0}},\"policy_signals\":{\"severity_band\":\"CLEAN\"},\"results\":[],\"refusal\":{\"code\":\"E_IO\",\"message\":\"invalid lock file 0.lock: unsupported hash algorithm for member loans.csv; expected sha256: or blake3:\",\"detail\":{\"path\":\"0.lock\",\"detail\":\"unsupported hash algorithm for member loans.csv; expected sha256: or blake3:\"},\"next_step\":\"Check paths and file permissions.\"}}\n",
     "stderr": ""
    }
   },
