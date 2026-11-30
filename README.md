@@ -538,9 +538,9 @@ A `DECIMAL` with more digits or a larger scale than 0.7.6 could convert made it 
 
 `ground --schema` (or `--describe`, `--input-schema`) and `compile --input-schema` now print the schemas of what you write, with no other arguments. `compile --schema` now prints the compiled artifact's schema; 0.7.6 printed the report schema there. `--schema` and `--describe` also work before `ground` and `compile`. `verify --schema` is unchanged.
 
-### Behaviour changes since 0.8.0
+### Behaviour changes in 0.9.0
 
-These are on `main` and not in a release yet. Call them out in the next release notes.
+Compared with 0.8.0.
 
 #### Hashes of content leave default output
 
