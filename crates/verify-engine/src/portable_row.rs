@@ -539,7 +539,7 @@ const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// The identity `unique` gives one value: equal strings, equal booleans, null, and equal
 /// numbers as docs/plan.md defines them. The type tag keeps types apart.
-fn unique_identity(value: &Value) -> String {
+pub(crate) fn unique_identity(value: &Value) -> String {
     match value {
         Value::Null => "\0NULL".to_owned(),
         Value::String(s) => format!("S:{s}"),

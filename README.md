@@ -565,6 +565,10 @@ These are on `main` and not in a release yet. Call them out in the next release 
 - **Long numbers in JSON, JSON Lines and Parquet get no `PASS`.** Loading still rounds a number that a floating-point number does not print back, such as `0.1000000000000000000001`, a `DECIMAL(38,10)` value `12345678901234567.89`, or an integer past 18446744073709551615. Where a run would pass and a rule depends on such a column, it is now refused with `E_UNRELIABLE_COLUMN` (`inexact_number`), as for CSV. A query rule depends on every loaded column. A `FAIL` stands. `DECIMAL` join keys of a predicate across bindings are matched on their exact text and are not refused. **Some runs that 0.8.0 passed are now refused.** Only the number matters, not its spelling: `1.50`, `1e2` and `0.1000000000000000000000` are kept.
 - **Not covered:** a long number written in the rules themselves is still rounded when the rules are read; `DECIMAL` values nested in Parquet lists or structs are not checked; embedded callers pass numbers that are already read.
 
+#### `foreign_key` matches equal numbers
+
+- A `foreign_key` now takes `1.0` and `1` for one value, as `unique` does, so some runs that 0.8.0 failed now pass. From 2^53 up, an integer and a fraction-form number stay distinct.
+
 #### One-step `--key` must name a column
 
 - Where the rules declare no `key_fields`, a `--key` that names no column of the data now refuses with `E_FIELD_NOT_FOUND`, and an empty `--key=` with `E_BAD_CONSTRAINTS`. 0.8.0 could pass both.

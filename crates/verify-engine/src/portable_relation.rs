@@ -10,6 +10,7 @@ use verify_core::{
 use crate::{
     Relation,
     exact_sum::{Exact, Term, Unreadable},
+    portable_row::unique_identity,
     scalar::{WIDE_FRACTION, number_order, received_number_order, value_category, value_type},
 };
 
@@ -560,8 +561,9 @@ fn tuple_from_row(
         .collect()
 }
 
+/// A foreign key matches values that `unique` takes for one: `1.0` resolves against `1`.
 fn tuple_key(values: &[Value]) -> Vec<String> {
-    values.iter().map(value_to_sort_key).collect()
+    values.iter().map(unique_identity).collect()
 }
 
 fn tuple_value(values: &[Value]) -> Value {
@@ -648,16 +650,6 @@ fn extract_key(
         );
     }
     Some(key)
-}
-
-fn value_to_sort_key(value: &Value) -> String {
-    match value {
-        Value::Null => "\0NULL".to_owned(),
-        Value::String(s) => format!("S:{s}"),
-        Value::Number(n) => format!("N:{n}"),
-        Value::Bool(b) => format!("B:{b}"),
-        other => format!("O:{other}"),
-    }
 }
 
 enum AggregateKind<'a> {

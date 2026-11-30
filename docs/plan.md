@@ -713,8 +713,9 @@ evaluating as unequal.
 
 #### `unique` value identity
 
-These rules govern `unique` only; they do not describe `foreign_key` matching.
-Two tuples are the same when every position holds the same value:
+These rules govern `unique`, and `foreign_key` matching: a referencing tuple
+resolves against a referenced tuple that is the same. Two tuples are the same
+when every position holds the same value:
 
 - two integers, or two fraction-form numbers, are one value when they are
   exactly equal as the executor receives them (so `-0.0` and `0.0` are one)

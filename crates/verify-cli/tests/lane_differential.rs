@@ -1338,12 +1338,7 @@ fn arm_s_not_null_matches_duckdb() {
 
 #[test]
 fn arm_s_foreign_key_matches_duckdb() {
-    run_oracle_arm(
-        0x53,
-        400,
-        foreign_key_case,
-        &[BEAD_F64_ROUNDING, BEAD_NUMBER_TEXT_IDENTITY],
-    );
+    run_oracle_arm(0x53, 400, foreign_key_case, &[BEAD_F64_ROUNDING]);
 }
 
 #[test]
@@ -1775,7 +1770,6 @@ fn arm_s_row_predicate_matches_duckdb() {
 // ---------------------------------------------------------------------------
 
 const BEAD_F64_ROUNDING: &str = "bd-1t5";
-const BEAD_NUMBER_TEXT_IDENTITY: &str = "bd-v3r";
 const BEAD_COLUMN_TYPE_PREFLIGHT: &str = "bd-mhl";
 const BEAD_RELATION_REFUSAL_CODE: &str = "bd-uj2";
 const BEAD_ALL_NULL_JSON: &str = "bd-ffj";
@@ -1897,9 +1891,9 @@ fn documented_extremum(
     selected
 }
 
-/// The documented identity `unique` gives one value, written independently of the engine: an
-/// integer, and a fraction-form number that is integral and below 2^53 in magnitude, are named
-/// by the integer. Everything else keeps its own spelling (`foreign_key` still does, bd-v3r).
+/// The documented identity `unique` and `foreign_key` give one value, written independently of
+/// the engine: an integer, and a fraction-form number that is integral and below 2^53 in
+/// magnitude, are named by the integer. Everything else keeps its own spelling.
 fn documented_unique_identity(value: &Value) -> String {
     match value.as_f64() {
         Some(float)
@@ -1921,7 +1915,7 @@ fn current_engine_model(case: &OracleCase) -> Option<Verdict> {
     let tuple = |table: &Table, row: &[Cell], columns: &[&str]| -> Vec<String> {
         columns
             .iter()
-            .map(|column| text_identity(&row[table.index(column)].json))
+            .map(|column| documented_unique_identity(&row[table.index(column)].json))
             .collect()
     };
     match case.label {
@@ -2075,17 +2069,6 @@ fn oracle_defect_triggers(case: &OracleCase) -> Vec<&'static str> {
         .is_some_and(|v| v.unsigned_abs() >= (1 << 53));
     if wide_literal || cells.iter().any(|(kind, cell)| beyond_f64(*kind, cell)) {
         triggers.push(BEAD_F64_ROUNDING);
-    }
-    if case.label == "foreign_key"
-        && cells.iter().any(|(_, a)| {
-            cells.iter().any(|(_, b)| {
-                a.json.is_number()
-                    && a.json.as_f64() == b.json.as_f64()
-                    && text_identity(&a.json) != text_identity(&b.json)
-            })
-        })
-    {
-        triggers.push(BEAD_NUMBER_TEXT_IDENTITY);
     }
     triggers
 }
@@ -2696,7 +2679,6 @@ fn unique_takes_equal_numbers_for_one_value_in_both_paths() {
 }
 
 #[test]
-#[ignore = "bd-v3r: foreign_key matches numbers by their text"]
 fn repro_foreign_key_resolves_equal_numbers_of_either_form() {
     let outcome = |child: (Kind, &str), parent: (Kind, &str)| {
         let child = single_column(child.0, &[Some(child.1)]);
