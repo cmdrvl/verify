@@ -69,6 +69,11 @@ jobs:
         if: matrix.use_cross
         uses: taiki-e/install-action@cross
 
+      # The version is read with tomllib, which needs Python 3.11; Ubuntu 22.04 has 3.10.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Read version
         id: version
         shell: bash
