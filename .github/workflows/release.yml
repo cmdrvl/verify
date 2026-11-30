@@ -21,7 +21,9 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            # Not ubuntu-latest: the binary needs at least the build machine's glibc, and
+            # one built on 24.04 does not start on 22.04.
+            os: ubuntu-22.04
             archive_ext: tar.gz
             bin: verify
             strip: linux
@@ -148,6 +150,16 @@ jobs:
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$dist_dir/verify"
           cp LICENSE README.md "$dist_dir/"
           tar -czf "verify-${{ steps.version.outputs.version }}-${{ matrix.target }}.tar.gz" -C "$dist_dir" .
+
+      - name: Check the packaged Linux x86-64 binary starts on Ubuntu 22.04
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          unpacked="$(mktemp -d)"
+          tar -xzf "verify-${{ steps.version.outputs.version }}-${{ matrix.target }}.tar.gz" -C "$unpacked"
+          chmod 755 "$unpacked"
+          docker run --rm -v "$unpacked:/pkg:ro" ubuntu:22.04 \
+            sh -ec '/pkg/verify --version; /pkg/verify doctor health'
 
       - name: Package archive (windows)
         if: matrix.archive_ext == 'zip'
