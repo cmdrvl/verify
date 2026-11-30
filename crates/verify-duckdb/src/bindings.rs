@@ -147,9 +147,15 @@ pub struct LoadedBinding {
     lossy_columns: BTreeMap<String, ColumnDoubt>,
     /// CSV text columns whose text order may not be the order meant (bd-bap).
     unordered_columns: BTreeSet<String>,
+    /// CSV text columns in one year-first shape, and that shape (bd-bap).
+    year_first_columns: BTreeMap<String, String>,
 }
 
 impl LoadedBinding {
+    pub fn year_first_columns(&self) -> &BTreeMap<String, String> {
+        &self.year_first_columns
+    }
+
     pub fn lossy_columns(&self) -> &BTreeMap<String, ColumnDoubt> {
         &self.lossy_columns
     }
@@ -251,6 +257,7 @@ impl BindingRegistry {
                 },
                 lossy_columns: BTreeMap::new(),
                 unordered_columns: BTreeSet::new(),
+                year_first_columns: BTreeMap::new(),
             };
             bindings.insert(relation_name, loaded);
         }
@@ -658,7 +665,7 @@ fn load_single_binding(
         });
     }
 
-    let (lossy_columns, unordered_columns) =
+    let (lossy_columns, unordered_columns, year_first_columns) =
         if matches!(format, BindingFormat::Csv | BindingFormat::Xlsx) {
             let as_text = format!(
                 "read_csv_auto('{}', nullstr='{CSV_NULL_SENTINEL}', all_varchar=true, header=true)",
@@ -668,9 +675,9 @@ fn load_single_binding(
                 crate::lossy_csv::lossy_columns(connection, &declared.name, &as_text, &columns);
             let text = crate::lossy_csv::text_columns(connection, &declared.name, &columns);
             lossy.extend(text.doubted);
-            (lossy, text.unordered)
+            (lossy, text.unordered, text.year_first)
         } else {
-            (BTreeMap::new(), BTreeSet::new())
+            (BTreeMap::new(), BTreeSet::new(), BTreeMap::new())
         };
 
     let content_hash = file_sha256(&path, &declared.name)?;
@@ -685,6 +692,7 @@ fn load_single_binding(
     Ok(LoadedBinding {
         lossy_columns,
         unordered_columns,
+        year_first_columns,
         relation_name: declared.name.clone(),
         declared,
         source_path: path.clone(),

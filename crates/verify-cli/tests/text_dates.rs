@@ -675,3 +675,244 @@ fn date_shapes_are_recognised_and_other_text_is_not() {
         wrong.join("\n")
     );
 }
+
+// The year-first exemption holds for ordering only against the same shape: text order is date
+// order between two values written alike, and says nothing about a value written otherwise.
+
+/// ISO dates and one empty cell: an exempt column. It holds 15 January 2025.
+const ISO_GAP: &str = "id,d\nr0,2025-01-15\nr1,\n";
+
+fn ordered(operator: &str, left: Value, right: Value) -> (&'static str, Value) {
+    pred(json!({ operator: [left, right] }))
+}
+
+#[test]
+fn an_exempt_column_ordered_against_another_shape_refuses() {
+    let months = column(&["2024-03", "2025-06"]);
+    let mut cases = Vec::new();
+    for written in ["31/12/2024", "Dec 31 2024"] {
+        for (kind, rule) in [
+            ("predicate", ordered("lte", d(), json!(written))),
+            ("max", aggregate("max", "lte", written)),
+        ] {
+            cases.push((
+                format!("ISO {kind} <= {written}"),
+                verdict(&[("input", ISO_GAP)], &rule),
+                REFUSED,
+            ));
+        }
+    }
+    for (kind, rule) in [
+        ("predicate", ordered("gte", d(), json!("01/2025"))),
+        ("min", aggregate("min", "gte", "01/2025")),
+    ] {
+        cases.push((
+            format!("YYYY-MM {kind} >= 01/2025"),
+            verdict(&[("input", &months)], &rule),
+            REFUSED,
+        ));
+    }
+    // Every other spelling, close ones too. Each of these passed.
+    for (name, rule) in [
+        ("slashes", ordered("lte", d(), json!("2030/01/01"))),
+        ("a word", ordered("lt", d(), json!("a"))),
+        (
+            "to the minute",
+            ordered("lte", d(), json!("2030-01-01 00:00")),
+        ),
+        ("unpadded", ordered("lte", d(), json!("2030-1-1"))),
+        (
+            "month out of range",
+            ordered("lte", d(), json!("2030-13-01")),
+        ),
+        ("trailing space", ordered("lte", d(), json!("2030-01-01 "))),
+        ("empty string", ordered("gte", d(), json!(""))),
+        ("literal first", ordered("gte", json!("31/12/2024"), d())),
+        (
+            "under not",
+            pred(json!({ "not": { "gt": [d(), "31/12/2024"] } })),
+        ),
+        (
+            "beside a same-shape bound",
+            pred(json!({ "and": [{ "lte": [d(), "2030-01-01"] },
+                { "lte": [d(), "31/12/2024"] }] })),
+        ),
+        // max compares one value of the column, whatever the operator.
+        ("max ne", aggregate("max", "ne", "01/15/2025")),
+        ("max gt", aggregate("max", "gt", "1 January 2020")),
+        (
+            "max with one bound of another shape",
+            (
+                "portable",
+                json!({ "op": "aggregate_compare", "binding": "input",
+                    "aggregate": { "max": "d" },
+                    "compare": { "gte": "2020-01-01", "lte": "31/12/2024" } }),
+            ),
+        ),
+    ] {
+        cases.push((name.into(), verdict(&[("input", ISO_GAP)], &rule), REFUSED));
+    }
+    assert_all(cases);
+}
+
+#[test]
+fn an_exempt_column_ordered_against_its_own_shape_keeps_its_verdict() {
+    let one = |rule: (&str, Value)| verdict(&[("input", ISO_GAP)], &rule);
+    let mut cases = Vec::new();
+    for (name, rule, expected) in [
+        (
+            "<= a later day",
+            ordered("lte", d(), json!("2030-01-01")),
+            "PASS",
+        ),
+        (
+            "<= an earlier day",
+            ordered("lte", d(), json!("2024-12-31")),
+            "FAIL",
+        ),
+        (
+            "< a later day",
+            ordered("lt", d(), json!("2030-01-01")),
+            "PASS",
+        ),
+        (
+            "literal first",
+            ordered("gte", json!("2030-01-01"), d()),
+            "PASS",
+        ),
+        ("itself", ordered("lte", d(), d()), "PASS"),
+        (
+            "max <=, later",
+            aggregate("max", "lte", "2030-01-01"),
+            "PASS",
+        ),
+        (
+            "max <=, earlier",
+            aggregate("max", "lte", "2024-12-31"),
+            "FAIL",
+        ),
+        ("max ne", aggregate("max", "ne", "2024-01-01"), "PASS"),
+        ("max eq", aggregate("max", "eq", "2025-01-15"), "PASS"),
+        // A mismatched comparison that already fails stays a failure.
+        (
+            "fails, other shape",
+            ordered("gte", d(), json!("31/12/2024")),
+            "FAIL",
+        ),
+        (
+            "max fails, other shape",
+            aggregate("max", "eq", "15/01/2025"),
+            "FAIL",
+        ),
+        // Number and other literals were already refused, and still are.
+        ("a number", ordered("lte", d(), json!(2030)), "E_BAD_EXPR"),
+        ("null", ordered("lte", d(), Value::Null), "E_BAD_EXPR"),
+        (
+            "max against a number",
+            (
+                "portable",
+                json!({ "op": "aggregate_compare", "binding": "input",
+                    "aggregate": { "max": "d" }, "compare": { "lte": 2030 } }),
+            ),
+            "E_BAD_CONSTRAINTS",
+        ),
+        // Rules that put nothing in order are not touched.
+        ("ne another spelling", ne("01/15/2025"), "PASS"),
+        ("a query", none_where("d = '01/15/2025'"), "PASS"),
+    ] {
+        cases.push((name.into(), one(rule), expected));
+    }
+    let compact = column(&["20250115", ""]);
+    cases.push((
+        "YYYYMMDD against a number".into(),
+        verdict(
+            &[("input", &compact)],
+            &ordered("lte", d(), json!(20_300_101)),
+        ),
+        "E_BAD_EXPR",
+    ));
+    assert_all(cases);
+}
+
+#[test]
+fn column_to_column_ordering_needs_one_shape() {
+    let two = |left: [&str; 2], right: [&str; 2]| {
+        format!(
+            "id,d,e\nr0,{},{}\nr1,{},{}\n",
+            left[0], right[0], left[1], right[1]
+        )
+    };
+    let e = || json!({ "column": "e" });
+    let own = |text: &str| verdict(&[("input", text)], &ordered("lte", d(), e()));
+    let same = two(["2024-01-01", ""], ["2025-01-01", ""]);
+    let backwards = two(["2025-01-01", ""], ["2024-01-01", ""]);
+    let slashes = two(["2024-01-01", ""], ["2025/01/01", ""]);
+    let months = two(["2025-01-15", ""], ["2025-02", ""]);
+    let day_first = two(["2025-01-15", ""], ["31/12/2024", ""]);
+
+    let across = |left: &str, right: &str| {
+        verdict(
+            &[("input", left), ("other", right)],
+            &(
+                "batch_only",
+                json!({ "op": "predicate", "binding": "input", "expr":
+                    { "lte": [d(), { "binding": "other", "column": "d" }] } }),
+            ),
+        )
+    };
+    let early = column(&["2024-01-01", ""]);
+    let late = column(&["2025-01-01", ""]);
+    let month = column(&["2025-02", ""]);
+    let slash = column(&["2025/01/01", ""]);
+
+    let said = report(&[("input", &slashes)], &[ordered("lte", d(), e())]);
+    let named: Vec<String> = said["refusal"]["detail"]["columns"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| format!("{} {}", entry["column"], entry["reason"]))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    assert_all(vec![
+        ("one shape".into(), own(&same), "PASS"),
+        ("one shape, false".into(), own(&backwards), "FAIL"),
+        ("two separators".into(), own(&slashes), REFUSED),
+        ("day against month".into(), own(&months), REFUSED),
+        ("day first".into(), own(&day_first), REFUSED),
+        ("files, one shape".into(), across(&early, &late), "PASS"),
+        (
+            "files, one shape, false".into(),
+            across(&late, &early),
+            "FAIL",
+        ),
+        ("files, separators".into(), across(&early, &slash), REFUSED),
+        (
+            "files, day against month".into(),
+            across(&early, &month),
+            REFUSED,
+        ),
+        (
+            "both columns are named".into(),
+            named.join("; "),
+            r#""d" "text_order"; "e" "text_order""#,
+        ),
+    ]);
+}
+
+/// The advice fits a column that is already in a year-first shape.
+#[test]
+fn the_refusal_says_to_write_the_other_side_in_the_same_shape() {
+    let rule = ordered("lte", d(), json!("31/12/2024"));
+    let said = report_shown(&[("input", ISO_GAP)], &[rule], &[]);
+    let message = said["refusal"]["message"].as_str().unwrap_or("none");
+    assert!(
+        message.contains("write what it is compared with in the same shape"),
+        "{message}"
+    );
+    for cell in ["2025-01-15", "31/12/2024"] {
+        assert!(!said.to_string().contains(cell), "{cell} shown: {said}");
+    }
+}

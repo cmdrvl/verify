@@ -1097,10 +1097,15 @@ digit; month, day, hour, minute and second in range; no offset). Otherwise:
 
 Both refuse only a PASS, by the rule above. The list of layouts cannot be
 complete: bare years, serial and epoch numbers, six-digit dates, day-of-year
-dates such as `2024-064`, `2024.03`, compact and 24-hour times are left out. An
-open gap: the exemption does not look at the other side of a comparison, so an
-exempt column ordered against a date written another way, such as `31/12/2024`,
-can still pass a false rule.
+dates such as `2024-064`, `2024.03`, compact and 24-hour times are left out. A
+query is not covered: SQL comparing an exempt column with a date written another
+way, such as `31/12/2024`, can still pass a false rule.
+
+For ordering, an exempt column keeps the exemption only against its own shape,
+and is otherwise unreliable to order (`text_order`): the other side of `lt`,
+`lte`, `gt` or `gte` must be a string of that shape, with its fields in range,
+or an exempt column of that shape in any binding; and under `min` or `max`,
+every threshold of `compare` must be such a string, whatever its operator.
 
 ### Rule identity and determinism
 

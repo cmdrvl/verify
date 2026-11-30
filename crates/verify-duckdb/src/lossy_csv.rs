@@ -10,7 +10,9 @@
 //! like dates ([`crate::date_shape`]) it cannot be relied on for any use. Where a rule
 //! orders it, a predicate `lt`, `lte`, `gt` or `gte` or an aggregate `min` or `max`, it
 //! cannot be relied on for that, whatever it holds. A column whose cells all share one
-//! fixed-width year-first shape is exempt from both: its text order is its date order.
+//! fixed-width year-first shape is exempt from both, because between values of that shape
+//! text order is date order. For ordering, the exemption therefore holds only where the
+//! other side, a value or another such column, has the same shape.
 //!
 //! The scoped refusal: a PASS that depends on such a column is not given. A predicate or
 //! portable rule depends on the columns it reads, keys included. A query depends on every
@@ -21,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use duckdb::Connection;
+use serde_json::Value;
 use verify_core::constraint::{
     Aggregate, Binding, Check, ColumnReference, MembershipOperand, PredicateExpression,
     PredicateOperand, Rule,
@@ -29,7 +32,7 @@ use verify_core::constraint::{
 use crate::{
     BindingColumn, BindingRegistry,
     date_order::{DateColumn, DateProblem},
-    date_shape::TextColumn,
+    date_shape::{TextColumn, year_first_shape},
     quote_identifier,
 };
 
@@ -105,8 +108,9 @@ impl ColumnDoubt {
                  shape through the column, and leave a missing one empty"
             }
             Self::TextOrder => {
-                "fill every cell with a number, or write every date as YYYY-MM-DD and leave a \
-                 missing one empty; or compare the column without ordering it"
+                "fill every cell with a number, or write every date as YYYY-MM-DD, leave a \
+                 missing one empty and write what it is compared with in the same shape; or \
+                 compare the column without ordering it"
             }
         }
     }
@@ -119,6 +123,9 @@ pub(crate) struct TextColumns {
     pub(crate) doubted: BTreeMap<String, ColumnDoubt>,
     /// Columns whose text order may not be the order meant.
     pub(crate) unordered: BTreeSet<String>,
+    /// Columns in one year-first shape, and that shape: their text order is the order meant
+    /// only against values of the same shape.
+    pub(crate) year_first: BTreeMap<String, String>,
 }
 
 /// Judges every column the typed reading holds as text. Where the cells cannot be read, no
@@ -142,11 +149,15 @@ pub(crate) fn text_columns(
                 .map(|column| (column.name.clone(), ColumnDoubt::Unchecked))
                 .collect(),
             unordered: text.iter().map(|column| column.name.clone()).collect(),
+            year_first: BTreeMap::new(),
         };
     };
     let mut found = TextColumns::default();
     for (column, cells) in text.iter().zip(seen) {
-        if cells.ordered_as_dates() {
+        if let Some(shape) = cells.year_first() {
+            found
+                .year_first
+                .insert(column.name.clone(), shape.to_owned());
             continue;
         }
         found.unordered.insert(column.name.clone());
@@ -384,17 +395,99 @@ pub fn lossy_reads(
         .collect();
     // Ordering asks more of a column than reading it does. A reason that holds for any use
     // is the one given.
-    for (binding, column) in columns_ordered(&rule.check) {
-        if registry
-            .get(&binding)
-            .is_some_and(|loaded| loaded.unordered_columns().contains(&column))
-        {
-            doubted
-                .entry((binding, column))
-                .or_insert(ColumnDoubt::TextOrder);
-        }
+    let unordered = columns_ordered(&rule.check)
+        .into_iter()
+        .filter(|(binding, column)| {
+            registry
+                .get(binding)
+                .is_some_and(|loaded| loaded.unordered_columns().contains(column))
+        });
+    for found in unordered.chain(ordered_against_another_shape(&rule.check, registry)) {
+        doubted.entry(found).or_insert(ColumnDoubt::TextOrder);
     }
     doubted
+}
+
+/// The columns in a year-first shape that a predicate or aggregate rule puts in order against
+/// something not written in that shape: a value, or a column not wholly in it.
+fn ordered_against_another_shape(
+    check: &Check,
+    registry: &BindingRegistry,
+) -> BTreeSet<(String, String)> {
+    let mut found = BTreeSet::new();
+    let shape_of = |binding: &str, column: &str| {
+        registry
+            .get(binding)?
+            .year_first_columns()
+            .get(column)
+            .map(String::as_str)
+    };
+    let written_in = |value: &Value, shape: &str| {
+        value
+            .as_str()
+            .and_then(year_first_shape)
+            .is_some_and(|written| written == shape)
+    };
+    match check {
+        // `min` and `max` give one of the column's values, which is then compared with the
+        // threshold: every threshold has to be in the column's shape, whatever its operator.
+        Check::AggregateCompare {
+            binding,
+            aggregate,
+            compare,
+        } => {
+            let thresholds = [
+                &compare.eq,
+                &compare.ne,
+                &compare.gt,
+                &compare.gte,
+                &compare.lt,
+                &compare.lte,
+            ];
+            for column in [&aggregate.min, &aggregate.max].into_iter().flatten() {
+                if let Some(shape) = shape_of(binding, column)
+                    && !thresholds
+                        .iter()
+                        .copied()
+                        .flatten()
+                        .all(|value| written_in(value, shape))
+                {
+                    found.insert((binding.clone(), column.clone()));
+                }
+            }
+        }
+        Check::Predicate { binding, expr } => {
+            let mut comparisons = Vec::new();
+            orderings(expr, &mut comparisons);
+            for [left, right] in comparisons {
+                for (side, other) in [(left, right), (right, left)] {
+                    let PredicateOperand::Column(column) = side else {
+                        continue;
+                    };
+                    let owner = column.binding.as_deref().unwrap_or(binding);
+                    let Some(shape) = shape_of(owner, &column.column) else {
+                        continue;
+                    };
+                    let same = match other {
+                        PredicateOperand::Literal(value) => written_in(value, shape),
+                        PredicateOperand::Column(other) => {
+                            let owner = other.binding.as_deref().unwrap_or(binding);
+                            shape_of(owner, &other.column) == Some(shape)
+                        }
+                    };
+                    if !same {
+                        found.insert((owner.to_owned(), column.column.clone()));
+                    }
+                }
+            }
+        }
+        Check::Unique { .. }
+        | Check::NotNull { .. }
+        | Check::ForeignKey { .. }
+        | Check::RowCount { .. }
+        | Check::QueryZeroRows { .. } => {}
+    }
+    found
 }
 
 /// The columns a predicate or aggregate rule puts in order. A query's SQL is not read.
@@ -411,7 +504,16 @@ fn columns_ordered(check: &Check) -> BTreeSet<(String, String)> {
                     .map(|column| (binding.clone(), column.clone())),
             );
         }
-        Check::Predicate { binding, expr } => predicate_orders(binding, expr, &mut ordered),
+        Check::Predicate { binding, expr } => {
+            let mut comparisons = Vec::new();
+            orderings(expr, &mut comparisons);
+            for operand in comparisons.into_iter().flatten() {
+                if let PredicateOperand::Column(column) = operand {
+                    let owner = column.binding.as_deref().unwrap_or(binding);
+                    ordered.insert((owner.to_owned(), column.column.clone()));
+                }
+            }
+        }
         Check::Unique { .. }
         | Check::NotNull { .. }
         | Check::ForeignKey { .. }
@@ -421,30 +523,20 @@ fn columns_ordered(check: &Check) -> BTreeSet<(String, String)> {
     ordered
 }
 
-fn predicate_orders(
-    anchor: &str,
-    expression: &PredicateExpression,
-    ordered: &mut BTreeSet<(String, String)>,
-) {
+/// The two sides of every `lt`, `lte`, `gt` and `gte` in a predicate.
+fn orderings<'a>(expression: &'a PredicateExpression, found: &mut Vec<&'a [PredicateOperand; 2]>) {
     match expression {
         PredicateExpression::Gt { gt: operands }
         | PredicateExpression::Gte { gte: operands }
         | PredicateExpression::Lt { lt: operands }
-        | PredicateExpression::Lte { lte: operands } => {
-            for operand in operands {
-                if let PredicateOperand::Column(column) = operand {
-                    let binding = column.binding.as_deref().unwrap_or(anchor);
-                    ordered.insert((binding.to_owned(), column.column.clone()));
-                }
-            }
-        }
+        | PredicateExpression::Lte { lte: operands } => found.push(operands),
         PredicateExpression::And { and: expressions }
         | PredicateExpression::Or { or: expressions } => {
             for expression in expressions {
-                predicate_orders(anchor, expression, ordered);
+                orderings(expression, found);
             }
         }
-        PredicateExpression::Not { not } => predicate_orders(anchor, not, ordered),
+        PredicateExpression::Not { not } => orderings(not, found),
         PredicateExpression::Eq { .. }
         | PredicateExpression::Ne { .. }
         | PredicateExpression::In { .. }

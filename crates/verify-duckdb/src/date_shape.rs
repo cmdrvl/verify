@@ -4,7 +4,8 @@
 //! asked of its non-empty cells:
 //!
 //! * Is the column's text order its date order? Only where every cell has the one same
-//!   fixed-width year-first shape, such as `2025-01-15` ([`TextColumn::ordered_as_dates`]).
+//!   fixed-width year-first shape, such as `2025-01-15` ([`TextColumn::year_first`]), and
+//!   then only against values of that shape.
 //! * Does it look like dates? Where some cell is written as a date: numbers in a date
 //!   layout, a month name beside a day or a year, a quarter, a period, a week, a range of
 //!   two dates, or a time of day with AM or PM or an offset
@@ -568,7 +569,7 @@ fn written_as_a_date(cell: &str) -> bool {
 /// The cell with every digit written as `9`, if that is a fixed-width year-first date or
 /// date and time whose fields are in range. Offsets are left out: under two of them, text
 /// order is not time order. A trailing `Z` is one zone for all.
-fn year_first_shape(cell: &str) -> Option<String> {
+pub(crate) fn year_first_shape(cell: &str) -> Option<String> {
     let shape: String = cell
         .chars()
         .map(|found| if found.is_ascii_digit() { '9' } else { found })
@@ -649,10 +650,11 @@ impl TextColumn {
         }
     }
 
-    /// Whether comparing the column's text compares the dates it holds. A column with no
-    /// non-empty cell holds none.
-    pub(crate) fn ordered_as_dates(&self) -> bool {
-        self.cells && !self.mixed && self.shape.is_some()
+    /// The one year-first shape of every non-empty cell, if there is one. Between values of
+    /// that shape, comparing text compares the dates. A column with no non-empty cell has
+    /// none.
+    pub(crate) fn year_first(&self) -> Option<&str> {
+        self.shape.as_deref().filter(|_| !self.mixed)
     }
 
     pub(crate) fn looks_like_dates(&self) -> bool {
