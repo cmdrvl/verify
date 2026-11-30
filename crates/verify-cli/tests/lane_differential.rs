@@ -1765,7 +1765,7 @@ fn min_max_over_mixed_types_refuse_embedded() {
 
 #[test]
 fn arm_s_row_predicate_matches_duckdb() {
-    run_oracle_arm(0x56, 600, row_predicate_case, &[BEAD_F64_ROUNDING]);
+    run_oracle_arm(0x56, 600, row_predicate_case, &[]);
 }
 
 // ---------------------------------------------------------------------------

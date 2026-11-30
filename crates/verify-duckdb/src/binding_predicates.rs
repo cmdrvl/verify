@@ -17,7 +17,7 @@ use verify_core::{
     validation::{PredicateAnalysis, analyze_predicate, validate_constraint_predicates},
 };
 use verify_engine::scalar::{
-    ScalarCategory, compare_values, is_blank, value_category, values_equal,
+    ScalarCategory, WIDE_FRACTION, compare_values, is_blank, value_category, values_equal,
 };
 
 use crate::{
@@ -1758,6 +1758,11 @@ fn incomparable_categories(
             "right_field".to_owned(),
             Value::String(column.field.clone()),
         );
+    }
+    // Any other two numbers have an order.
+    let number = DuckScalarCategory::Protocol(ScalarCategory::Number).as_str();
+    if left.category.as_str() == number && right.category.as_str() == number {
+        detail.insert("reason".to_owned(), Value::String(WIDE_FRACTION.to_owned()));
     }
     BindingPredicateError::BadExpression {
         rule_id: rule.id.clone(),

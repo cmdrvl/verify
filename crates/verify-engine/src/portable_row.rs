@@ -13,7 +13,7 @@ use verify_core::{
 use crate::{
     Relation,
     scalar::{
-        compare_values as compare_scalar_values, is_blank, value_type,
+        WIDE_FRACTION, compare_values as compare_scalar_values, is_blank, value_type,
         values_equal as scalar_values_equal,
     },
 };
@@ -50,11 +50,18 @@ impl std::fmt::Display for EngineError {
             Self::MissingBinding(name) => write!(f, "binding not found: {name}"),
             Self::UnsupportedOp(op) => write!(f, "unsupported op for portable row engine: {op}"),
             Self::BadExpression(msg) => write!(f, "bad predicate expression: {msg}"),
-            Self::IncomparableOperands(detail) => write!(
-                f,
-                "predicate operator {} cannot compare {} with {}",
-                detail.operator, detail.left_type, detail.right_type
-            ),
+            Self::IncomparableOperands(detail) => {
+                write!(
+                    f,
+                    "predicate operator {} cannot compare {} with {}",
+                    detail.operator, detail.left_type, detail.right_type
+                )?;
+                // Any other two numbers have an order.
+                if detail.left_type == "number" && detail.right_type == "number" {
+                    write!(f, ": {WIDE_FRACTION}")?;
+                }
+                Ok(())
+            }
         }
     }
 }

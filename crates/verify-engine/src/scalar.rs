@@ -1,6 +1,62 @@
 use std::cmp::Ordering;
 
-use serde_json::Value;
+use serde_json::{Number, Value};
+
+/// From this magnitude up, a fraction-form number may be a different integer that loading
+/// rounded to it.
+const FRACTION_LIMIT: f64 = 9_007_199_254_740_992.0;
+
+/// What a refusal says when two numbers cannot be compared.
+pub const WIDE_FRACTION: &str = "an integer is not compared with a fraction-form number of \
+     magnitude 2^53 or more that it rounds to, as that number may already be rounded \
+     (interim limit)";
+
+/// The order of two numbers as received, never rounding an integer to `f64`. `-0.0` equals
+/// `0.0`. This reads the numbers exactly as given, wide fraction-form numbers included.
+pub(crate) fn received_number_order(left: &Number, right: &Number) -> Option<Ordering> {
+    match (integer_value(left), integer_value(right)) {
+        (Some(left), Some(right)) => Some(left.cmp(&right)),
+        (Some(left), None) => integer_float_order(left, right.as_f64()?),
+        (None, Some(right)) => integer_float_order(right, left.as_f64()?).map(Ordering::reverse),
+        (None, None) => left.as_f64()?.partial_cmp(&right.as_f64()?),
+    }
+}
+
+/// The order a rule may decide a verdict by: [`received_number_order`], except where
+/// loading's rounding could have changed it. Rounding to the nearest `f64` never reverses an
+/// order, so an integer that rounds to another `f64` than a fraction-form number is on the same
+/// side of the number as written. Only an integer that rounds to a fraction-form number of
+/// magnitude 2^53 or more has no order with it. Interim, until numbers are loaded exactly
+/// (bd-1t5).
+pub fn number_order(left: &Number, right: &Number) -> Option<Ordering> {
+    let unsure = |integer: &Number, fraction: &Number| {
+        integer_value(fraction).is_none()
+            && fraction.as_f64().is_some_and(|float| {
+                float.abs() >= FRACTION_LIMIT
+                    // The cast rounds to nearest, as loading does.
+                    && integer_value(integer).is_some_and(|integer| integer as f64 == float)
+            })
+    };
+    if unsure(left, right) || unsure(right, left) {
+        return None;
+    }
+    received_number_order(left, right)
+}
+
+fn integer_value(number: &Number) -> Option<i128> {
+    number
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| number.as_u64().map(i128::from))
+}
+
+/// `integer` against a finite `float`: whole parts first, then the float's fraction.
+fn integer_float_order(integer: i128, float: f64) -> Option<Ordering> {
+    let whole = float.trunc();
+    let fraction_order = 0.0_f64.partial_cmp(&(float - whole))?;
+    // The cast saturates beyond i128, which no i64 or u64 reaches, so the order holds.
+    Some(integer.cmp(&(whole as i128)).then(fraction_order))
+}
 
 /// Scalar categories admitted by the verify predicate protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,11 +114,11 @@ pub const fn value_type(value: &Value) -> &'static str {
 /// and non-null values compare only within their scalar category.
 pub fn values_equal(left: &Value, right: &Value) -> Result<bool, ScalarComparisonError> {
     match (left, right) {
-        (Value::Number(left_number), Value::Number(right_number)) => left_number
-            .as_f64()
-            .zip(right_number.as_f64())
-            .map(|(left, right)| left == right)
-            .ok_or_else(|| comparison_error(left, right)),
+        (Value::Number(left_number), Value::Number(right_number)) => {
+            number_order(left_number, right_number)
+                .map(Ordering::is_eq)
+                .ok_or_else(|| comparison_error(left, right))
+        }
         (Value::String(left), Value::String(right)) => Ok(left == right),
         (Value::Bool(left), Value::Bool(right)) => Ok(left == right),
         (Value::Null, Value::Null) => Ok(true),
@@ -72,16 +128,14 @@ pub fn values_equal(left: &Value, right: &Value) -> Result<bool, ScalarCompariso
 }
 
 /// Protocol ordering. Only non-null values in the same scalar category have an
-/// ordering. Numbers order by their f64 value, so `-0.0` and `0.0` are equal
-/// here as they are in `values_equal`; a pair with no order (NaN, which a JSON
-/// number cannot hold) is incomparable.
+/// ordering. Numbers order exactly as received ([`number_order`]), so `-0.0` and
+/// `0.0` are equal here as they are in `values_equal`; a pair with no order is
+/// incomparable.
 pub fn compare_values(left: &Value, right: &Value) -> Result<Ordering, ScalarComparisonError> {
     match (left, right) {
-        (Value::Number(left_number), Value::Number(right_number)) => left_number
-            .as_f64()
-            .zip(right_number.as_f64())
-            .and_then(|(left, right)| left.partial_cmp(&right))
-            .ok_or_else(|| comparison_error(left, right)),
+        (Value::Number(left_number), Value::Number(right_number)) => {
+            number_order(left_number, right_number).ok_or_else(|| comparison_error(left, right))
+        }
         (Value::String(left), Value::String(right)) => Ok(left.cmp(right)),
         (Value::Bool(left), Value::Bool(right)) => Ok(left.cmp(right)),
         _ => Err(comparison_error(left, right)),

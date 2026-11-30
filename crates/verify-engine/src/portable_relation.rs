@@ -10,7 +10,7 @@ use verify_core::{
 use crate::{
     Relation,
     exact_sum::{Exact, Term, Unreadable},
-    scalar::{value_category, value_type},
+    scalar::{WIDE_FRACTION, number_order, received_number_order, value_category, value_type},
 };
 
 pub const PORTABLE_RELATION_OPS: &[&str] = &["row_count", "aggregate_compare", "foreign_key"];
@@ -357,36 +357,11 @@ fn extremum(
 /// Order within one scalar type: numbers by exact value, strings by code point, `false` first.
 fn extremum_order(left: &Value, right: &Value) -> Option<Ordering> {
     match (left, right) {
-        (Value::Number(left), Value::Number(right)) => exact_numeric_order(left, right),
+        (Value::Number(left), Value::Number(right)) => received_number_order(left, right),
         (Value::String(left), Value::String(right)) => Some(left.cmp(right)),
         (Value::Bool(left), Value::Bool(right)) => Some(left.cmp(right)),
         _ => None,
     }
-}
-
-/// Compare the numbers as received, never rounding an integer to `f64`. `-0.0` equals `0.0`.
-fn exact_numeric_order(left: &Number, right: &Number) -> Option<Ordering> {
-    match (integer_value(left), integer_value(right)) {
-        (Some(left), Some(right)) => Some(left.cmp(&right)),
-        (Some(left), None) => integer_float_order(left, right.as_f64()?),
-        (None, Some(right)) => integer_float_order(right, left.as_f64()?).map(Ordering::reverse),
-        (None, None) => left.as_f64()?.partial_cmp(&right.as_f64()?),
-    }
-}
-
-fn integer_value(number: &Number) -> Option<i128> {
-    number
-        .as_i64()
-        .map(i128::from)
-        .or_else(|| number.as_u64().map(i128::from))
-}
-
-/// `integer` against a finite `float`: whole parts first, then the float's fraction.
-fn integer_float_order(integer: i128, float: f64) -> Option<Ordering> {
-    let whole = float.trunc();
-    let fraction_order = 0.0_f64.partial_cmp(&(float - whole))?;
-    // The cast saturates beyond i128, which no i64 or u64 reaches, so the order holds.
-    Some(integer.cmp(&(whole as i128)).then(fraction_order))
 }
 
 /// Which of two equal values is reported: an integer over a fraction-form number, and `0.0`
@@ -411,12 +386,18 @@ fn evaluate_comparison(
     decide(
         compare,
         |expected| compare_eq(observed, expected, compare.tolerance),
-        |expected| {
-            compare_values(observed, expected).ok_or_else(|| {
-                RelationEngineError::BadExpression("values are not comparable".to_owned())
-            })
-        },
+        |expected| compare_values(observed, expected).ok_or_else(|| incomparable(observed)),
     )
+}
+
+/// Thresholds of another type are refused before this, so two numbers with no order are the
+/// wide fraction-form case.
+fn incomparable(observed: &Value) -> RelationEngineError {
+    RelationEngineError::BadExpression(if observed.is_number() {
+        WIDE_FRACTION.to_owned()
+    } else {
+        "values are not comparable".to_owned()
+    })
 }
 
 /// The tolerance and every threshold's type, refused before any operator is decided.
@@ -513,15 +494,24 @@ fn compare_eq(
 ) -> Result<bool, RelationEngineError> {
     match (observed, expected, tolerance) {
         (Value::Number(left), Value::Number(right), Some(tolerance)) => {
-            let left = left.as_f64().ok_or_else(|| {
-                RelationEngineError::BadExpression("invalid numeric value".to_owned())
-            })?;
-            let right = right.as_f64().ok_or_else(|| {
-                RelationEngineError::BadExpression("invalid numeric value".to_owned())
-            })?;
-            Ok((left - right).abs() <= tolerance)
+            // The same two numbers that cannot be ordered cannot be subtracted either.
+            if number_order(left, right).is_none() {
+                return Err(incomparable(observed));
+            }
+            let read = |term: Result<Term, Unreadable>| {
+                term.map(|term| Exact::sum(&[term])).map_err(|_| {
+                    RelationEngineError::BadExpression("invalid numeric value".to_owned())
+                })
+            };
+            Ok(read(Term::received(left))?.within(
+                &read(Term::received(right))?,
+                &read(Term::received_float(tolerance))?,
+            ))
         }
-        _ => Ok(values_equal(observed, expected)),
+        (Value::Number(_), Value::Number(_), None) => compare_values(observed, expected)
+            .map(Ordering::is_eq)
+            .ok_or_else(|| incomparable(observed)),
+        _ => Ok(observed == expected),
     }
 }
 
@@ -632,23 +622,9 @@ fn numeric_value(value: f64) -> Result<Value, RelationEngineError> {
         .ok_or_else(|| RelationEngineError::BadExpression("invalid numeric aggregate".to_owned()))
 }
 
-fn values_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(l), Value::Number(r)) => match (l.as_f64(), r.as_f64()) {
-            (Some(lf), Some(rf)) => lf == rf,
-            _ => false,
-        },
-        _ => left == right,
-    }
-}
-
 fn compare_values(left: &Value, right: &Value) -> Option<Ordering> {
     match (left, right) {
-        // By f64 value: `-0.0` equals `0.0`, as in `values_equal`.
-        (Value::Number(l), Value::Number(r)) => l
-            .as_f64()
-            .zip(r.as_f64())
-            .and_then(|(lf, rf)| lf.partial_cmp(&rf)),
+        (Value::Number(l), Value::Number(r)) => number_order(l, r),
         (Value::String(l), Value::String(r)) => Some(l.cmp(r)),
         (Value::Bool(l), Value::Bool(r)) => Some(l.cmp(r)),
         (Value::Null, Value::Null) => Some(Ordering::Equal),

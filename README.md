@@ -557,6 +557,13 @@ These are on `main` and not in a release yet. Call them out in the next release 
 - **Some reported values change.** A sum of integers too large for a floating-point number to hold is now reported exactly, where it fits in an integer: for example `9007199254741001` where 0.8.0 reported `9007199254741000.0`. With a redaction key set, the marker for such a value changes too.
 - **Some rules that 0.8.0 answered are now refused.** A `sum` or `avg` refuses when a summed value, a threshold or the tolerance is a fraction-form number of magnitude 2^53 (9007199254740992) or more, because it may already have been rounded. This includes a value loaded from a `DECIMAL` or CSV column as such a number. `verify run` reports `E_BAD_CONSTRAINTS`; embedded evaluation reports `E_BAD_EXPR`. This is an interim rule until numbers are loaded exactly.
 
+#### Numbers are compared exactly
+
+- **Verdicts can change.** 0.8.0 compared numbers as floating point, so `9007199254740993` equalled `9007199254740992`, and a rule that should fail could pass. Predicates, `row_count` and `aggregate_compare` thresholds, and tolerances now compare the numbers as received.
+- **Wide JSON integers load.** JSON and JSON Lines integers above 9223372036854775807, up to 18446744073709551615, were refused with `E_IO`.
+- **One new refusal.** An integer is not compared with a fraction-form number of magnitude 2^53 or more that it rounds to, for example `9007199254740993` against `9007199254740992.0`, because that number may already have been rounded. Predicates report `E_BAD_EXPR`; `verify run` reports `E_BAD_CONSTRAINTS` for an aggregate threshold.
+- **Still passes, although the rule is false:** two decimals that were already rounded to one value when they were read, such as `DECIMAL` values with more digits than a floating-point number holds, and a `foreign_key` between two such columns.
+
 #### JSON and JSON Lines text is compared as written
 
 `verify` 0.8.0 reads some JSON and JSON Lines strings as dates, times or UUIDs, so two different strings can compare equal. Its `eq` **passes** between `Infinity` in one file and `infinity` in another, between `2024-1-5` and `2024-01-05`, and between `10:00:00` and `10:00:00.000`. Now `eq`, `ne`, `in`, `unique` and `foreign_key` compare the text of such strings, except in the cases under "Still passes" below. CSV values are not changed by this.

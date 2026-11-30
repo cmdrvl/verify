@@ -45,11 +45,27 @@ impl Term {
     }
 
     pub(crate) fn float(float: f64) -> Result<Self, Unreadable> {
+        if float.is_finite() && float.abs() >= FLOAT_LIMIT {
+            return Err(Unreadable::WideFloat);
+        }
+        Self::received_float(float)
+    }
+
+    /// A number as received, wide fraction-form numbers included. For a single comparison,
+    /// whose caller has already checked that rounding cannot have changed it.
+    pub(crate) fn received(number: &Number) -> Result<Self, Unreadable> {
+        if let Some(value) = number.as_u64() {
+            return Ok(Self::integer(false, value));
+        }
+        if let Some(value) = number.as_i64() {
+            return Ok(Self::integer(value < 0, value.unsigned_abs()));
+        }
+        Self::received_float(number.as_f64().ok_or(Unreadable::NotANumber)?)
+    }
+
+    pub(crate) fn received_float(float: f64) -> Result<Self, Unreadable> {
         if !float.is_finite() {
             return Err(Unreadable::NotANumber);
-        }
-        if float.abs() >= FLOAT_LIMIT {
-            return Err(Unreadable::WideFloat);
         }
         // The text a report prints for this float: its shortest round-trip decimal.
         let text = Number::from_f64(float)

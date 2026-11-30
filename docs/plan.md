@@ -461,6 +461,26 @@ These rules apply to `compare.tolerance`:
   with `E_BAD_AUTHORING`, so compiling and then running and the one-step path
   agree
 
+#### Number comparison
+
+These rules apply wherever a rule compares two numbers: predicate `eq`, `ne`,
+`in` and ordering in both lanes, and `row_count` and `aggregate_compare`
+thresholds:
+
+- numbers compare exactly as the executor receives them; an integer is never
+  rounded to `f64`, so `9007199254740993` is not `9007199254740992`
+- a `tolerance` is applied exactly, reading a binary float as the shortest
+  decimal a report prints for it
+- interim, until numbers are loaded exactly: an integer and a fraction-form
+  number of magnitude 2^53 or more have no order when the integer rounds to
+  that `f64`, because the fraction-form number may already have been rounded;
+  the comparison refuses. Rounding never reverses an order, so every other pair
+  is decided
+- the refusal is `E_BAD_EXPR` for a predicate and from embedded evaluation;
+  `verify run` reports a portable aggregate refusal as `E_BAD_CONSTRAINTS`
+- this makes comparison exact, not loading: two numbers that were already
+  rounded to one value when they were read stay one value
+
 #### `aggregate_compare` `min` and `max` semantics
 
 These rules govern the value `min` and `max` select:
