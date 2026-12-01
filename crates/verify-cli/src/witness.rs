@@ -60,6 +60,15 @@ impl WitnessInput {
             bytes: fs::metadata(path).ok().map(|metadata| metadata.len()),
         }
     }
+
+    /// What was read from standard input, recorded as `-` with the hash of those bytes.
+    pub(crate) fn from_standard_input(hash: String, bytes: usize) -> Self {
+        Self {
+            path: "-".to_owned(),
+            hash: Some(hash),
+            bytes: u64::try_from(bytes).ok(),
+        }
+    }
 }
 
 impl WitnessCommandResult {

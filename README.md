@@ -225,7 +225,7 @@ subcommand (`verify docter`) is refused with exit `2` and a "did you mean
 ```text
 verify run <COMPILED_CONSTRAINTS> --bind <NAME=PATH> [--lock <LOCKFILE>] [--json] [--sample-affected <N>] [--explicit] [--no-witness]
 verify <DATASET> --rules <AUTHORING> [--key <FIELD>] [--json] [--sample-affected <N>] [--explicit] [--no-witness]
-verify ground <CLAIMS_JSONL> --bind <NAME=DOCUMENT> --lock <LOCKFILE> [--json] [--explicit] [--no-witness]
+verify ground <CLAIMS_JSONL|-> --bind <NAME=DOCUMENT> --lock <LOCKFILE> [--isolate-claims] [--json] [--explicit] [--no-witness]
 verify compile <AUTHORING> [--out <OUTPUT>] [--check] [--json]
 verify compile --schema
 verify validate <COMPILED_CONSTRAINTS> [--json]
@@ -446,6 +446,16 @@ Which members speak for an input is the same rule in `verify run` and `verify gr
 ```json
 {"claim_id":"loan-amount","source":"filing","quote":"95000000.00000000","byte_span":{"start":123,"end":140},"value":95,"scale":"millions"}
 ```
+
+**Claims on standard input.** Give `-` as the claims file to read them from standard input, so a caller need not write a temporary file. The report is the one the same bytes in a file give. The witness record, unless `--no-witness` is set, names the input `-` and keeps the SHA-256 of those bytes.
+
+```sh
+printf '%s\n' "$claim" | verify ground - --bind filing=document.html --lock filing.lock.json --json --no-witness
+```
+
+**One bad claim in a batch.** By default a quote that occurs more than once without a `byte_span`, or a `byte_span` outside the document, refuses the whole batch (exit 2). With `--isolate-claims`, only that claim fails: `grounding.<claim_id>.E_QUOTE_AMBIGUOUS` (with `match_count` in its evidence) or `grounding.<claim_id>.E_INVALID_SPAN`, plus `E_NUMBER_NOT_IN_SPAN` if it is numeric. The other claims are judged, and the outcome is `FAIL` (exit 1) if any claim fails. Errors of the whole batch still refuse it: a missing or drifted lock, an unbound `source`, a repeated `claim_id`, and empty or malformed input.
+
+**In process.** A library caller can build a `verify_engine::grounding::PreparedDocument` once and pass it to `evaluate_prepared` for each batch, so the document is not read again. `EvaluateOptions::isolate_claims` is the flag above.
 
 The binary describes its own inputs, with no other arguments needed: `verify ground --schema` (or `--describe`, `--input-schema`) prints the JSON Schema of one claims line (`verify.claims.v1`), `verify compile --input-schema` the schema of YAML or JSON rule authoring (`verify.authoring.v1`), and `verify compile --schema` the compiled artifact's schema. `verify ground --help` and `verify robot-docs guide` show the fields with copy-paste examples.
 

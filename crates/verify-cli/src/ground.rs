@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -11,7 +12,8 @@ use verify_core::{
     report::{ExecutionMode, VerifyReport},
 };
 use verify_engine::grounding::{
-    GroundingDocument, GroundingError, LockError, evaluate, parse_claims_jsonl, verify_locks,
+    EvaluateOptions, GroundingDocument, GroundingError, LockError, evaluate_with,
+    parse_claims_jsonl, verify_locks,
 };
 
 use crate::{
@@ -24,7 +26,7 @@ use crate::{
 const DISCOVERY_FLAGS: [&str; 3] = ["schema", "describe", "input_schema"];
 
 /// Shown under `verify ground --help`: how to write the claims file.
-pub const AFTER_HELP: &str = r#"CLAIMS_JSONL holds one JSON object per line. Fields:
+pub const AFTER_HELP: &str = r#"CLAIMS_JSONL holds one JSON object per line; `-` reads it from standard input. Fields:
   claim_id   required; unique in the file
   source     required; the NAME of a --bind NAME=DOCUMENT
   quote      required; text the document shows, as whole words and whole numbers
@@ -44,7 +46,8 @@ Machine-readable: verify ground --schema. Rules for what passes: verify robot-do
 
 #[derive(Debug, Clone, Args)]
 pub struct GroundArgs {
-    /// Claims to check: a JSONL file, one claim per line (fields below).
+    /// Claims to check: a JSONL file, one claim per line (fields below), or `-` for standard
+    /// input.
     #[arg(value_name = "CLAIMS_JSONL", required_unless_present_any = DISCOVERY_FLAGS)]
     pub claims: Option<PathBuf>,
     /// A source document and the name claims use for it as `source`; repeatable. Any UTF-8
@@ -71,6 +74,11 @@ pub struct GroundArgs {
     /// Print the report as verify.report.v1 JSON.
     #[arg(long)]
     pub json: bool,
+    /// Fail an ambiguous quote (E_QUOTE_AMBIGUOUS) or a byte_span outside the document
+    /// (E_INVALID_SPAN) for that claim alone and judge the rest, instead of refusing the
+    /// whole batch. Every other error still refuses it.
+    #[arg(long = "isolate-claims")]
+    pub isolate_claims: bool,
     /// Do not append a witness record.
     #[arg(long)]
     pub no_witness: bool,
@@ -87,33 +95,57 @@ impl GroundArgs {
     }
 }
 
+/// The claims, read once: what is judged, hashed and witnessed is the same bytes.
+struct Claims {
+    bytes: io::Result<Vec<u8>>,
+    hash: String,
+}
+
+impl Claims {
+    fn read(path: &Path) -> Self {
+        let bytes = if is_standard_input(path) {
+            let mut bytes = Vec::new();
+            io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
+        } else {
+            fs::read(path)
+        };
+        let hash = bytes
+            .as_ref()
+            .map(|bytes| crate::run::sha256_of_bytes(bytes))
+            .unwrap_or_else(|_| "sha256:unavailable".to_owned());
+        Self { bytes, hash }
+    }
+}
+
+fn is_standard_input(path: &Path) -> bool {
+    path == Path::new("-")
+}
+
 pub fn execute(args: GroundArgs) -> RunCommandResult {
+    let claims = Claims::read(args.claims_path());
     let key = match RedactionKey::from_env() {
         Ok(key) => key,
         Err(error) => {
             let mut result = RunCommandResult::refusal(redaction_key_refusal(error), args.json);
-            append_witness(&args, &mut result);
+            append_witness(&args, &claims, &mut result);
             return result;
         }
     };
 
-    let claims_hash = fs::read(args.claims_path())
-        .map(|bytes| crate::run::sha256_of_bytes(&bytes))
-        .unwrap_or_else(|_| "sha256:unavailable".to_owned());
-    let mut report =
-        execute_inner(&args, &claims_hash, key.as_ref()).unwrap_or_else(|report| *report);
+    let mut report = execute_inner(&args, &claims, key.as_ref()).unwrap_or_else(|report| *report);
     redact_unless_explicit_ground(&mut report, args.explicit, key.as_ref());
     let mut result = report_to_result(report, args.json, None);
-    append_witness(&args, &mut result);
+    append_witness(&args, &claims, &mut result);
     result
 }
 
 fn execute_inner(
     args: &GroundArgs,
-    claims_hash: &str,
+    input: &Claims,
     key: Option<&RedactionKey>,
 ) -> Result<VerifyReport, Box<VerifyReport>> {
-    let claims_bytes = fs::read(args.claims_path()).map_err(|error| {
+    let claims_hash = input.hash.as_str();
+    let claims_bytes = input.bytes.as_ref().map_err(|error| {
         Box::new(refusal(
             claims_hash,
             RefusalCode::Io,
@@ -124,7 +156,7 @@ fn execute_inner(
             json!({ "path": args.claims_path().to_string_lossy() }),
         ))
     })?;
-    let claims = parse_claims_jsonl(&claims_bytes)
+    let claims = parse_claims_jsonl(claims_bytes)
         .map_err(|error| Box::new(grounding_refusal(claims_hash, error)))?;
     let documents = load_documents(&args.binds)
         .map_err(|(code, message, detail)| Box::new(refusal(claims_hash, code, message, detail)))?;
@@ -155,8 +187,16 @@ fn execute_inner(
         })?)
     };
 
-    evaluate(&claims, &documents, claims_hash, lock_results.as_ref())
-        .map_err(|error| Box::new(grounding_refusal(claims_hash, error)))
+    let mut options = EvaluateOptions::default();
+    options.isolate_claims = args.isolate_claims;
+    evaluate_with(
+        &claims,
+        &documents,
+        claims_hash,
+        lock_results.as_ref(),
+        options,
+    )
+    .map_err(|error| Box::new(grounding_refusal(claims_hash, error)))
 }
 
 fn load_documents(
@@ -319,7 +359,7 @@ fn redact_unless_explicit_ground(
     }
 }
 
-fn append_witness(args: &GroundArgs, result: &mut RunCommandResult) {
+fn append_witness(args: &GroundArgs, claims: &Claims, result: &mut RunCommandResult) {
     if args.no_witness {
         return;
     }
@@ -335,7 +375,17 @@ fn append_witness(args: &GroundArgs, result: &mut RunCommandResult) {
                 .collect(),
         ),
     );
-    let mut inputs = vec![WitnessInput::from_path(args.claims_path())];
+    if args.isolate_claims {
+        params.insert("isolate_claims".to_owned(), Value::Bool(true));
+    }
+    // Standard input has no file to name, so the record keeps the hash of what was read.
+    let claims_input = match &claims.bytes {
+        Ok(bytes) if is_standard_input(args.claims_path()) => {
+            WitnessInput::from_standard_input(claims.hash.clone(), bytes.len())
+        }
+        _ => WitnessInput::from_path(args.claims_path()),
+    };
+    let mut inputs = vec![claims_input];
     inputs.extend(args.binds.iter().map(|bind| {
         WitnessInput::from_path(bind.split_once('=').map_or(bind.as_str(), |(_, path)| path))
     }));

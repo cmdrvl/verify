@@ -542,3 +542,228 @@ fn four_times_the_document_does_not_cost_sixteen_times_as_much() {
         "4,000 rows took {small:?}, 16,000 rows took {large:?}"
     );
 }
+
+/// bd-s8a: a document that states one sentence once and another twice.
+struct Batch {
+    dir: TempDir,
+    document: PathBuf,
+    lock: PathBuf,
+}
+
+const BATCH_DOCUMENT: &str = "Cash totaled $41.2 million.\nFees were $5 million.\n\
+                              Later, fees were $5 million.\n";
+
+impl Batch {
+    fn new() -> Self {
+        let dir = TempDir::new().expect("scratch directory");
+        let document = dir.path().join("batch.txt");
+        fs::write(&document, BATCH_DOCUMENT).expect("document writes");
+        let lock = lock_file(&dir, &document, sha256(BATCH_DOCUMENT.as_bytes()));
+        Self {
+            dir,
+            document,
+            lock,
+        }
+    }
+
+    /// `verify ground <flags> <claims>`, with `stdin` written to the process.
+    fn ground(&self, claims: &str, flags: &[&str], stdin: &str) -> Output {
+        use std::{io::Write, process::Stdio};
+        let mut child = Command::new(env!("CARGO_BIN_EXE_verify"))
+            .arg("ground")
+            .arg(claims)
+            .args(["--bind", &format!("filing={}", self.document.display())])
+            .arg("--lock")
+            .arg(&self.lock)
+            .args(flags)
+            .env("EPISTEMIC_WITNESS", self.dir.path().join("witness.jsonl"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("ground starts");
+        // A run that refuses its arguments may not read what it is sent.
+        let _ = child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(stdin.as_bytes());
+        child.wait_with_output().expect("ground ends")
+    }
+
+    fn file(&self, claims: &str) -> String {
+        let path = self.dir.path().join("claims.jsonl");
+        fs::write(&path, claims).expect("claims write");
+        path.display().to_string()
+    }
+}
+
+const GOOD: &str = r#"{"claim_id":"c1","source":"filing","quote":"Cash totaled $41.2 million","value":41.2,"scale":"millions"}"#;
+const TWICE: &str =
+    r#"{"claim_id":"c2","source":"filing","quote":"$5 million","value":5,"scale":"millions"}"#;
+const OUTSIDE: &str =
+    r#"{"claim_id":"c3","source":"filing","quote":"Cash","byte_span":{"start":5000,"end":5004}}"#;
+const MACHINE: [&str; 3] = ["--json", "--no-witness", "--explicit"];
+
+fn rules(report: &Value) -> Vec<(String, String)> {
+    let mut rules: Vec<(String, String)> = report["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|result| {
+            let text = |key: &str| result[key].as_str().expect(key).to_owned();
+            (text("rule_id"), text("status"))
+        })
+        .collect();
+    rules.sort();
+    rules
+}
+
+#[test]
+fn claims_on_standard_input_give_the_report_a_file_gives() {
+    let batch = Batch::new();
+    let claims = format!("{GOOD}\n");
+    for flags in [&MACHINE[..], &["--no-witness"][..]] {
+        let from_file = batch.ground(&batch.file(&claims), flags, "");
+        let from_stdin = batch.ground("-", flags, &claims);
+        assert_eq!(from_file.status.code(), Some(0), "{from_file:?}");
+        assert_eq!(from_stdin.status.code(), Some(0), "{from_stdin:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&from_stdin.stdout),
+            String::from_utf8_lossy(&from_file.stdout)
+        );
+    }
+    let empty = batch.ground("-", &MACHINE, "");
+    assert_eq!(empty.status.code(), Some(2), "{empty:?}");
+}
+
+#[test]
+fn a_witness_records_the_hash_of_claims_read_from_standard_input() {
+    let batch = Batch::new();
+    let claims = format!("{GOOD}\n");
+    let output = batch.ground("-", &["--json"], &claims);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let ledger = fs::read_to_string(batch.dir.path().join("witness.jsonl")).expect("ledger");
+    let record: Value = serde_json::from_str(ledger.trim()).expect("one record");
+    assert_eq!(record["inputs"][0]["path"], "-", "{record}");
+    assert_eq!(record["inputs"][0]["hash"], sha256(claims.as_bytes()));
+    assert_eq!(record["inputs"][0]["bytes"], claims.len());
+}
+
+#[test]
+fn without_isolation_one_unusable_claim_still_refuses_the_batch() {
+    let batch = Batch::new();
+    for (bad, code) in [(TWICE, "E_QUOTE_AMBIGUOUS"), (OUTSIDE, "invalid byte span")] {
+        let output = batch.ground("-", &MACHINE, &format!("{GOOD}\n{bad}\n"));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let report = report(&output);
+        assert_eq!(report["outcome"], "REFUSAL");
+        assert!(report["refusal"].to_string().contains(code), "{report}");
+    }
+}
+
+#[test]
+fn isolation_fails_the_unusable_claims_and_judges_the_rest() {
+    let batch = Batch::new();
+    let claims = batch.file(&format!("{GOOD}\n{TWICE}\n{OUTSIDE}\n"));
+    let flags = ["--json", "--no-witness", "--explicit", "--isolate-claims"];
+    let output = batch.ground(&claims, &flags, "");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = report(&output);
+    assert_eq!(report["outcome"], "FAIL");
+    let expected: Vec<(String, String)> = [
+        ("grounding.c1.numeric", "pass"),
+        ("grounding.c1.quote", "pass"),
+        ("grounding.c2.E_NUMBER_NOT_IN_SPAN", "fail"),
+        ("grounding.c2.E_QUOTE_AMBIGUOUS", "fail"),
+        ("grounding.c3.E_INVALID_SPAN", "fail"),
+    ]
+    .map(|(rule, status)| (rule.to_owned(), status.to_owned()))
+    .to_vec();
+    assert_eq!(rules(&report), expected, "{report}");
+    assert!(report.to_string().contains("\"match_count\":2"), "{report}");
+
+    // The default output of an isolated failure shows no quote.
+    let hidden = batch.ground(&claims, &["--json", "--no-witness", "--isolate-claims"], "");
+    assert!(!String::from_utf8_lossy(&hidden.stdout).contains("$5 million"));
+
+    let all_good = batch.ground("-", &flags, &format!("{GOOD}\n"));
+    assert_eq!(all_good.status.code(), Some(0), "{all_good:?}");
+}
+
+#[test]
+fn isolation_does_not_soften_errors_of_the_whole_batch() {
+    let batch = Batch::new();
+    let flags = ["--json", "--no-witness", "--isolate-claims"];
+    let unbound = GOOD.replace("\"filing\"", "\"other\"");
+    for (name, claims) in [
+        ("unbound source", format!("{TWICE}\n{unbound}\n")),
+        ("repeated claim_id", format!("{GOOD}\n{GOOD}\n")),
+        ("malformed line", format!("{GOOD}\nnot json\n")),
+        ("empty input", String::new()),
+    ] {
+        let output = batch.ground("-", &flags, &claims);
+        assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
+    }
+    // The document changes after it was locked.
+    fs::write(&batch.document, "Cash totaled $41.2 million. Changed.").expect("rewrite");
+    let drifted = batch.ground("-", &flags, &format!("{GOOD}\n"));
+    assert_eq!(drifted.status.code(), Some(2), "{drifted:?}");
+    assert!(String::from_utf8_lossy(&drifted.stdout).contains("E_INPUT_DRIFT"));
+}
+
+#[test]
+fn help_and_contracts_document_stdin_and_isolation() {
+    for arguments in [
+        &["ground", "--help"][..],
+        &["robot-docs", "guide"][..],
+        &["--describe"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_verify"))
+            .args(arguments)
+            .output()
+            .expect("verify runs");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(said.contains("--isolate-claims"), "{arguments:?}: {said}");
+        assert!(said.contains("standard input"), "{arguments:?}: {said}");
+    }
+}
+
+/// bd-s8a: one prepared document serves many batches, with the report `evaluate` gives.
+#[test]
+fn a_prepared_document_serves_several_batches() {
+    use std::collections::BTreeMap;
+    use verify_engine::grounding::{
+        EvaluateOptions, GroundingDocument, PreparedDocument, evaluate, evaluate_prepared,
+        parse_claims_jsonl,
+    };
+
+    let document = GroundingDocument::new("batch.txt", BATCH_DOCUMENT.as_bytes().to_vec());
+    let documents = BTreeMap::from([("filing".to_owned(), document.clone())]);
+    let prepared = BTreeMap::from([("filing".to_owned(), PreparedDocument::new(&document))]);
+    assert_eq!(prepared["filing"].document(), &document);
+
+    let wrong = GOOD.replace("41.2,", "42,");
+    for lines in [GOOD, wrong.as_str(), GOOD] {
+        let claims = parse_claims_jsonl(lines.as_bytes()).expect("claims");
+        assert_eq!(
+            evaluate_prepared(
+                &claims,
+                &prepared,
+                "sha256:0",
+                None,
+                EvaluateOptions::default()
+            ),
+            evaluate(&claims, &documents, "sha256:0", None)
+        );
+    }
+
+    let claims = parse_claims_jsonl(format!("{GOOD}\n{TWICE}").as_bytes()).expect("claims");
+    let strict = evaluate_prepared(&claims, &prepared, "h", None, EvaluateOptions::default());
+    assert!(strict.is_err(), "{strict:?}");
+    let mut options = EvaluateOptions::default();
+    options.isolate_claims = true;
+    let isolated = evaluate_prepared(&claims, &prepared, "h", None, options).expect("report");
+    assert_eq!(isolated.summary.failed_rules, 2);
+    assert_eq!(isolated.summary.passed_rules, 2);
+}

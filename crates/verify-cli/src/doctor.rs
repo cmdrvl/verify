@@ -490,6 +490,8 @@ fn top_level_robot_docs() -> String {
         "- claims.jsonl:",
         r#"{"claim_id":"cash","source":"filing","quote":"USD 41.2 million","value":41.2,"scale":"millions","unit":"USD"}"#,
         "- The document must be locked: `--lock` takes a `lock.v0` file naming it with its `bytes_hash`.",
+        "- `verify ground -` reads the claims from standard input, for example from a pipe; the report is the one the same bytes in a file give.",
+        "- By default an ambiguous quote or a byte_span outside the document refuses the whole batch. `--isolate-claims` instead fails that claim (E_QUOTE_AMBIGUOUS, E_INVALID_SPAN) and judges the rest; every other error still refuses the batch.",
         "",
         "Authoring rules.yaml for `compile` and the shortcut (schema: `verify compile --input-schema`; compiled artifact: `verify compile --schema`):",
         "- `op` is one of unique, not_null, predicate, row_count, aggregate_compare, foreign_key; `severity` is error or warn. A query rule is authored as a .sql file instead.",

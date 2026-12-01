@@ -606,6 +606,17 @@ fn sha256_hash(bytes: &[u8]) -> String {
     hash::hash_bytes(Algorithm::Sha256, bytes)
 }
 
+/// How [`evaluate_with`] and [`evaluate_prepared`] treat a batch. The default is what
+/// [`evaluate`] does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EvaluateOptions {
+    /// A quote that occurs more than once with no `byte_span`, or a `byte_span` outside the
+    /// document, fails that claim alone (`E_QUOTE_AMBIGUOUS`, `E_INVALID_SPAN`) instead of
+    /// refusing the whole batch. Every other error still refuses it.
+    pub isolate_claims: bool,
+}
+
 /// Evaluate all claims into the existing verify.report.v1 structures.
 pub fn evaluate(
     claims: &[GroundingClaim],
@@ -613,45 +624,153 @@ pub fn evaluate(
     claims_hash: &str,
     lock_results: Option<&BTreeMap<String, InputVerification>>,
 ) -> Result<VerifyReport, GroundingError> {
+    evaluate_with(
+        claims,
+        documents,
+        claims_hash,
+        lock_results,
+        EvaluateOptions::default(),
+    )
+}
+
+/// [`evaluate`] with options.
+pub fn evaluate_with(
+    claims: &[GroundingClaim],
+    documents: &BTreeMap<String, GroundingDocument>,
+    claims_hash: &str,
+    lock_results: Option<&BTreeMap<String, InputVerification>>,
+    options: EvaluateOptions,
+) -> Result<VerifyReport, GroundingError> {
+    let mut report = new_report(
+        claims_hash,
+        lock_results,
+        documents
+            .iter()
+            .map(|(name, document)| (name, document, document.content_hash())),
+    );
+    // Only a document some claim uses is read.
+    let mut texts = BTreeMap::<&str, PreparedText>::new();
+    for claim in claims {
+        let document = documents
+            .get(&claim.source)
+            .ok_or_else(|| missing_source(claim))?;
+        let text = texts
+            .entry(&claim.source)
+            .or_insert_with(|| PreparedText::new(document));
+        judge_claim(&mut report, claim, document, text, options)?;
+    }
+    Ok(finish_report(report))
+}
+
+/// [`evaluate_with`] over documents already read, so that many batches read each only once.
+pub fn evaluate_prepared(
+    claims: &[GroundingClaim],
+    documents: &BTreeMap<String, PreparedDocument>,
+    claims_hash: &str,
+    lock_results: Option<&BTreeMap<String, InputVerification>>,
+    options: EvaluateOptions,
+) -> Result<VerifyReport, GroundingError> {
+    let mut report = new_report(
+        claims_hash,
+        lock_results,
+        documents
+            .iter()
+            .map(|(name, prepared)| (name, &prepared.document, prepared.content_hash.clone())),
+    );
+    for claim in claims {
+        let prepared = documents
+            .get(&claim.source)
+            .ok_or_else(|| missing_source(claim))?;
+        judge_claim(
+            &mut report,
+            claim,
+            &prepared.document,
+            &prepared.text,
+            options,
+        )?;
+    }
+    Ok(finish_report(report))
+}
+
+fn missing_source(claim: &GroundingClaim) -> GroundingError {
+    GroundingError::MissingSource {
+        claim_id: claim.claim_id.clone(),
+        source: claim.source.clone(),
+    }
+}
+
+/// A report with its bindings, from each document's name, bytes and hash.
+fn new_report<'a>(
+    claims_hash: &str,
+    lock_results: Option<&BTreeMap<String, InputVerification>>,
+    documents: impl Iterator<Item = (&'a String, &'a GroundingDocument, String)>,
+) -> VerifyReport {
     let mut report = VerifyReport::new(ExecutionMode::Batch, GROUNDING_CONSTRAINT_SET, claims_hash);
-    for (name, document) in documents {
+    for (name, document, content_hash) in documents {
         report.bindings.insert(
             name.clone(),
             BindingReport {
                 kind: BindingKind::Relation,
                 source: document.path.clone(),
-                content_hash: Some(document.content_hash()),
+                content_hash: Some(content_hash),
                 input_verification: lock_results.and_then(|results| results.get(name).cloned()),
             },
         );
     }
+    report
+}
 
-    let mut prepared = BTreeMap::<&str, PreparedDocument>::new();
-    for claim in claims {
-        let document =
-            documents
-                .get(&claim.source)
-                .ok_or_else(|| GroundingError::MissingSource {
-                    claim_id: claim.claim_id.clone(),
-                    source: claim.source.clone(),
-                })?;
-        let resolution = resolve_quote(
-            claim,
-            document,
-            prepared
-                .entry(&claim.source)
-                .or_insert_with(|| PreparedDocument::new(document)),
-        )?;
+/// Adds one claim's results to the report.
+fn judge_claim(
+    report: &mut VerifyReport,
+    claim: &GroundingClaim,
+    document: &GroundingDocument,
+    text: &PreparedText,
+    options: EvaluateOptions,
+) -> Result<(), GroundingError> {
+    let mut match_count = None;
+    let resolution = match resolve_quote(claim, document, text) {
+        Ok(resolution) => resolution,
+        Err(error) if options.isolate_claims => {
+            let code = match error {
+                GroundingError::AmbiguousQuote {
+                    match_count: count, ..
+                } => {
+                    match_count = Some(count);
+                    "E_QUOTE_AMBIGUOUS"
+                }
+                GroundingError::InvalidSpan { .. } => "E_INVALID_SPAN",
+                other => return Err(other),
+            };
+            // No span: an invalid one must not be used to read the document. No numbers:
+            // a numeric claim cannot pass on a quote that was not established.
+            QuoteResolution {
+                raw_span: None,
+                numbers: Vec::new(),
+                failure: Some(code),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let mut quoted = quote_result(claim, &resolution, document);
+    if let Some(count) = match_count
+        && let Some(Value::Object(evidence)) = quoted
+            .affected
+            .first_mut()
+            .and_then(|entry| entry.value.as_mut())
+    {
+        evidence.insert("match_count".to_owned(), json!(count));
+    }
+    report.results.push(quoted);
+    if let Some(numeric) = &claim.numeric {
         report
             .results
-            .push(quote_result(claim, &resolution, document));
-        if let Some(numeric) = &claim.numeric {
-            report
-                .results
-                .push(numeric_result(claim, numeric, &resolution.numbers));
-        }
+            .push(numeric_result(claim, numeric, &resolution.numbers));
     }
+    Ok(())
+}
 
+fn finish_report(mut report: VerifyReport) -> VerifyReport {
     crate::SummaryEngine::apply(&mut report);
     report.outcome = if report.summary.failed_rules > 0 {
         Outcome::Fail
@@ -659,7 +778,7 @@ pub fn evaluate(
         Outcome::Pass
     };
     sort_report(&mut report);
-    Ok(report)
+    report
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -855,14 +974,38 @@ fn is_plain_markup(quote: &str) -> bool {
 /// What a document says before any claim is looked at. It costs time in proportion to the
 /// document's size, so it is built once for all the claims on a document.
 #[derive(Debug)]
-struct PreparedDocument {
+struct PreparedText {
     /// `None` when the document is not UTF-8.
     normalized: Option<NormalizedText>,
     tokens: Vec<NumberToken>,
     markers: Vec<(usize, usize)>,
 }
 
+/// A document read once, for any number of claim batches with [`evaluate_prepared`]. It
+/// keeps its own copy of the document, so claims cannot be judged against one document's
+/// text and another's bytes.
+#[derive(Debug)]
+pub struct PreparedDocument {
+    document: GroundingDocument,
+    content_hash: String,
+    text: PreparedText,
+}
+
 impl PreparedDocument {
+    pub fn new(document: &GroundingDocument) -> Self {
+        Self {
+            document: document.clone(),
+            content_hash: document.content_hash(),
+            text: PreparedText::new(document),
+        }
+    }
+
+    pub fn document(&self) -> &GroundingDocument {
+        &self.document
+    }
+}
+
+impl PreparedText {
     fn new(document: &GroundingDocument) -> Self {
         let normalized = normalize_html(&document.bytes);
         let tokens = normalized
@@ -884,10 +1027,10 @@ impl PreparedDocument {
 fn resolve_quote(
     claim: &GroundingClaim,
     document: &GroundingDocument,
-    prepared: &PreparedDocument,
+    prepared: &PreparedText,
 ) -> Result<QuoteResolution, GroundingError> {
     let target = normalize_whitespace(&claim.quote);
-    let PreparedDocument {
+    let PreparedText {
         normalized: normalized_document,
         tokens,
         markers,

@@ -53,7 +53,7 @@
       "required": true,
       "position": 0,
       "subcommand": "ground",
-      "description": "JSONL claims, one JSON object per line with claim_id, source, quote and optionally byte_span, value, scale and unit; its JSON Schema is printed by `verify ground --schema`"
+      "description": "JSONL claims, one JSON object per line with claim_id, source, quote and optionally byte_span, value, scale and unit, or `-` to read them from standard input; its JSON Schema is printed by `verify ground --schema`"
     }
   ],
 
@@ -144,6 +144,12 @@
       "description": "Print verify.report.v1 JSON Schema and exit 0. After `ground`, print the claims line schema (verify.claims.v1); after `compile`, the compiled artifact schema (verify.constraint.v1). Neither needs other arguments"
     },
     {
+      "name": "isolate_claims",
+      "flag": "--isolate-claims",
+      "type": "flag",
+      "description": "ground: fail an ambiguous quote or a byte_span outside the document for that claim alone and judge the other claims, instead of refusing the whole batch"
+    },
+    {
       "name": "input_schema",
       "flag": "--input-schema",
       "type": "flag",
@@ -220,7 +226,7 @@
       "name": "ground",
       "description": "Check HTML-aware cited quotes and exact numeric scales against source documents pinned by lock.v0",
       "status": "available",
-      "usage": "verify ground <CLAIMS_JSONL> --bind <NAME=DOCUMENT> --lock <LOCKFILE> [--json] [--explicit] [--no-witness]",
+      "usage": "verify ground <CLAIMS_JSONL|-> --bind <NAME=DOCUMENT> --lock <LOCKFILE> [--isolate-claims] [--json] [--explicit] [--no-witness]",
       "read_only": false,
       "current_runtime_behavior": {
         "writes_witness": "unless --no-witness is set",
@@ -229,7 +235,9 @@
         "emits_report_schema": "verify.report.v1",
         "default_redaction": "ordinal refs; --explicit includes raw quote and numeric evidence",
         "quote_resolution": "HTML tags/comments and script/style contents are excluded; omitted byte_span requires exactly one visible normalized match",
-        "ambiguous_quote": "refusal E_BAD_AUTHORING with detail code E_QUOTE_AMBIGUOUS and match_count"
+        "ambiguous_quote": "refusal E_BAD_AUTHORING with detail code E_QUOTE_AMBIGUOUS and match_count",
+        "standard_input": "a claims argument of - reads the claims from standard input once",
+        "isolate_claims": "with --isolate-claims, an ambiguous quote or a byte_span outside the document fails that claim (rules grounding.<claim_id>.E_QUOTE_AMBIGUOUS and .E_INVALID_SPAN, plus .E_NUMBER_NOT_IN_SPAN for a numeric claim) and the other claims are judged; every other error still refuses the batch"
       },
       "claim_authoring": {
         "schema_command": "verify ground --schema",
