@@ -582,8 +582,43 @@ enum Suffix {
     Identifier,
 }
 
+/// A multiple (`0.82x`, `5.0x`): a lower-case `x` run into the digits, with no currency
+/// before them and no letter or digit after it, so `4x4`, `0xFF` and `Model 5X` are not.
+/// The number stays a plain one: a declared scale still reaches it. `None` if there is no
+/// such `x`.
+fn multiple(document: &Document<'_>, after: usize, has_currency: bool) -> Option<(Suffix, usize)> {
+    let end = after + 1;
+    if has_currency || document.at(after) != Some('x') || document.at(end).is_some_and(is_word) {
+        return None;
+    }
+    // "2x million", "2x%": the `x` is not all that follows the digits, and one claim scale
+    // cannot say both.
+    let mut next = end;
+    if document.at(next).is_some_and(is_joining_hyphen) {
+        next += 1;
+    }
+    let next = document.skip_space(next);
+    let (word, word_end) = document.word_at(next);
+    if document.at(next) == Some('%') {
+        return Some((Suffix::Unsupported, next + 1));
+    }
+    if is_magnitude(&word)
+        || ["percent", "pct", "bps", "bp", "basis"].contains(&word.to_ascii_lowercase().as_str())
+    {
+        return Some((Suffix::Unsupported, word_end));
+    }
+    // A currency written after it is no unit of a multiple.
+    if trailing_currency(document, end).is_some() {
+        return Some((Suffix::Unsupported, end));
+    }
+    Some((Suffix::None, end))
+}
+
 /// The scale after the digits, and the index after it.
 fn suffix(document: &Document<'_>, after: usize, has_currency: bool) -> (Suffix, usize) {
+    if let Some(found) = multiple(document, after, has_currency) {
+        return found;
+    }
     let attached = document.at(after).is_some_and(char::is_alphabetic);
     let hyphenated = document.at(after).is_some_and(is_joining_hyphen)
         && document.at(after + 1).is_some_and(char::is_alphabetic);

@@ -2796,3 +2796,157 @@ fn known_limit_a_scale_stated_in_text_does_not_reach_past_the_next_table() {
         ),
     ]);
 }
+
+const LEVERAGE: &str =
+    "Our weighted-average net leverage and interest coverage were 5.0x, and 2.4x.";
+
+/// bd-x8m: a multiple written with a trailing lower-case `x` is a number.
+#[test]
+fn a_multiple_binds_as_a_plain_number() {
+    assert_all_pass(&[
+        case(
+            "below one",
+            "Our net leverage ratio was 0.82x at year end.",
+            "net leverage ratio was 0.82x",
+            n("0.82", "units"),
+        ),
+        case("first of a list", LEVERAGE, "were 5.0x", n("5.0", "units")),
+        case("last of a list", LEVERAGE, "and 2.4x", n("2.4", "units")),
+        case(
+            "before a sentence end",
+            "Coverage was 12.5x.",
+            "12.5x",
+            n("12.5", "units"),
+        ),
+        case(
+            "one end of a worded range",
+            "It ran from 4x to 5x.",
+            "to 5x",
+            n("5", "units"),
+        ),
+        case(
+            "the multiplication sign",
+            "Sales grew 3\u{d7} in a year.",
+            "grew 3\u{d7}",
+            n("3", "units"),
+        ),
+    ]);
+}
+
+/// bd-x8m: what only looks like a multiple, or says more than a plain number, stays unbound.
+#[test]
+fn an_x_does_not_free_other_numbers() {
+    assert_none_pass(&[
+        case(
+            "a hexadecimal literal",
+            "The mask is 0xFF here.",
+            "0xFF",
+            n("0", "units"),
+        ),
+        case("a dimension", "It is a 4x4 grid.", "4x4", n("4", "units")),
+        case(
+            "money with an x",
+            "The fee was $5x then.",
+            "$5x",
+            n("5", "units"),
+        ),
+        case(
+            "a capital letter in a name",
+            "We sell the Model 5X today.",
+            "Model 5X",
+            n("5", "units"),
+        ),
+        case(
+            "a longer suffix",
+            "Part 5xl shipped.",
+            "Part 5xl",
+            n("5", "units"),
+        ),
+        case(
+            "a hyphen before the x",
+            "See the 5-x series.",
+            "5-x",
+            n("5", "units"),
+        ),
+        case(
+            "a magnitude after the x",
+            "We reach 2x million homes.",
+            "2x million",
+            n("2", "units"),
+        ),
+        case(
+            "a magnitude after the x, quote cut",
+            "We reach 2x million homes.",
+            "2x",
+            n("2", "units"),
+        ),
+        case(
+            "a percent sign after the x",
+            "It rose 2x% then.",
+            "rose 2x",
+            n("2", "units"),
+        ),
+        case(
+            "a currency after the x",
+            "It cost 2x USD then.",
+            "cost 2x",
+            n("2", "units"),
+        ),
+        case(
+            "low end of a dashed range",
+            "Leverage of 4x-5x is usual.",
+            "of 4x",
+            n("4", "units"),
+        ),
+        case(
+            "high end of a dashed range",
+            "Leverage of 4x\u{2013}5x is usual.",
+            "5x",
+            n("5", "units"),
+        ),
+        case(
+            "claimed as a percentage",
+            "Our net leverage ratio was 0.82x.",
+            "0.82x",
+            n("82", "percent"),
+        ),
+        case(
+            "claimed in millions",
+            "Our net leverage ratio was 5.0x.",
+            "5.0x",
+            n("5.0", "millions"),
+        ),
+        case(
+            "claimed with the unit x",
+            "Our net leverage ratio was 5.0x.",
+            "5.0x",
+            u("5.0", "units", "x"),
+        ),
+        case(
+            "claimed with the unit times",
+            "Our net leverage ratio was 5.0x.",
+            "5.0x",
+            u("5.0", "units", "times"),
+        ),
+        case(
+            "quote that leaves the x out",
+            "Our net leverage ratio was 5.0x.",
+            "was 5.0",
+            n("5.0", "units"),
+        ),
+        // A declared scale still reaches a multiple, as it reaches any number without its
+        // own scale word.
+        case(
+            "plain text that declares a scale",
+            "Amounts in thousands. Leverage was 5.0x.",
+            "5.0x",
+            n("5.0", "units"),
+        ),
+        case(
+            "a cell of a table that declares a scale",
+            "<table><tr><td>(in thousands)</td></tr><tr><td>5.0x</td></tr></table>",
+            "5.0x",
+            n("5.0", "units"),
+        ),
+    ]);
+}

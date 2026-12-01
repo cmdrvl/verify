@@ -457,7 +457,8 @@ The binary describes its own inputs, with no other arguments needed: `verify gro
 
 **Numbers.** A numeric claim passes only when all of these hold:
 
-- The quote contains exactly one number. Digits that are part of a name (`Q3`, `10-K`, `10-year`, `3.5x`) do not count. No number is `E_NUMBER_NOT_IN_SPAN`; several, including a date beside an amount, is `E_NUMBER_UNBOUND`. Quote less text.
+- The quote contains exactly one number. Digits that are part of a name (`Q3`, `10-K`, `10-year`, `0xFF`, `4x4`, `5X`) do not count. No number is `E_NUMBER_NOT_IN_SPAN`; several, including a date beside an amount, is `E_NUMBER_UNBOUND`. Quote less text.
+- **Multiples.** A number with a lower-case `x` run into it (`0.82x`, `5.0x`) is a plain number: claim it with `scale` `units` and no `unit` (`x` and `times` cannot be established), and keep the `x` in the quote. It is not one with a currency before it (`$5x`) or a letter or digit after the `x`, and it is unbound when a scale word, percent or currency follows the `x`. A stated scale reaches it as it reaches any number without its own scale word.
 - Its value, sign and scale can be read from the document around it, not just from the quote. Otherwise it is `E_NUMBER_UNBOUND`. This covers, among others: parentheses; a spaced or ambiguous dash; `MM`, `mil`, `hundred` and other magnitudes that no claim scale expresses; a lone `M` (`$8M`: thousands to some writers, millions to others), `B` or `T`, or `k` without a currency; `tn` without a currency (it may be tonnes); billions and trillions in a document that also uses a long-scale word (`milliard`, which covers `Milliarde` and `Milliarden`, or `Billionen`, `billones` or `billón`); ranges, lists that share a scale, dates, ratios and fractions; unusual digit grouping; a footnote or exponent beside the digits; a scale in another HTML element; and, for a number with no scale of its own, a stated scale that reaches it ("in thousands", "US$'000"; see below).
 - **Where a stated scale reaches.** In a document without a `table` element, such as plain text, it reaches every number. In a document with tables:
   - every table is reached, whether or not it states a scale itself, because a statement continued in a second table often does not repeat it;
@@ -490,6 +491,7 @@ Scales:
 
 Words and meaning:
 
+- **An `x` is not read for meaning.** `10x Genomics` passes a claim of 10 `units`, and so does either number of `4x 4`, written with a space.
 - **A scale phrase can be cut in a quote with no digits,** such as `cent applied` from `per cent applied`. No numeric claim can bind to such a quote.
 - **Meaning outside the quote is not read:** "not", "up to" or "more than" left outside the quote are not checked, so quote enough text to carry them.
 - **Text hidden by CSS is still searched.** A quote may run across adjacent table cells or blocks. In a plain-text file, anything shaped like a tag is removed.
