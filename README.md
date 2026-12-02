@@ -156,7 +156,7 @@ You provide:
 `verify` sits in the constraint layer of the spine:
 
 ```text
-normalize / materialize -> verify -> assess -> pack
+normalize / materialize -> verify / coverage -> assess -> pack
 ```
 
 It also has a factory role:
@@ -171,6 +171,7 @@ Related tools:
 |----------------|-----|
 | Structural comparability before comparison | [`shape`](https://github.com/cmdrvl/shape) |
 | Numeric and content deltas between aligned datasets | [`rvl`](https://github.com/cmdrvl/rvl) |
+| Population coverage and statistical adequacy | [`coverage`](https://github.com/cmdrvl/coverage) |
 | Gold-set accuracy scoring | `benchmark` |
 | Proceed / escalate / block decisions | `assess` |
 | Evidence sealing | [`pack`](https://github.com/cmdrvl/pack) |
