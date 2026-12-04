@@ -13,7 +13,7 @@ It answers one narrow question:
 
 **Do these declared constraints hold for these bound inputs?**
 
-> **Try `verify` offline in your browser:** Walk through the interactive 4-step demo and copy-ready Claude Artifact prompt (backed by [`@cmdrvl/web`](https://github.com/cmdrvl/web) WASM) at **[cmdrvl.com/tools/verify/](https://cmdrvl.com/tools/verify/)** (zero uploads, works offline) · Browse all 15 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**.
+> **Try `verify` offline in your browser:** Walk through the interactive 4-step demo and copy-ready Claude Artifact prompt (backed by [`@cmdrvl/web`](https://github.com/cmdrvl/web) WASM) at **[cmdrvl.com/tools/verify/](https://cmdrvl.com/tools/verify/)** (zero uploads, works offline) · Browse all 17 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**.
 
 ---
 
@@ -840,8 +840,10 @@ For the full toolchain guide, see the [Agent Operator Guide](https://github.com/
 - **`rvl`** ([demo](https://cmdrvl.com/tools/rvl/) · [GitHub](https://github.com/cmdrvl/rvl)) — rank the smallest set of numeric cells explaining >=95% of change
 - **`assess`** ([demo](https://cmdrvl.com/tools/assess/) · [GitHub](https://github.com/cmdrvl/assess)) — classify an evidence bundle into `PROCEED`, `PROCEED_WITH_RISK`, `ESCALATE`, or `BLOCK`
 
-Browse all 15 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**, embed browser verification with **[`@cmdrvl/web`](https://github.com/cmdrvl/web)**, or inspect the full open-source suite at **[github.com/cmdrvl](https://github.com/cmdrvl)**.
+**Pairing with hosted data & MCPs:** `verify` runs locally on your own files. When claims also touch public SEC filings or warehouse tables, pair it with [**Receipts MCP**](https://cmdrvl.com/tools/receipts/) (free CMBS ABS-EE/10-D claim checks), [**EDGAR MCP**](https://cmdrvl.com/tools/edgar/) (keyed SEC filing metadata), [**Evidence MCP**](https://cmdrvl.com/tools/evidence/) (keyed upstream lineage), or live `verify ground` over SEC HTML via the [**x402 Evidence Pack API**](https://cmdrvl.com/x402/). See an end-to-end 10-K + SVG grounding walkthrough in [AI Needs More Structure](https://cmdrvl.com/blog/ai-needs-more-structure/).
+
+Browse all 17 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**, embed browser verification with **[`@cmdrvl/web`](https://github.com/cmdrvl/web)**, or inspect the full open-source suite at **[github.com/cmdrvl](https://github.com/cmdrvl)**.
 
 ---
 
-*`verify` is part of the open-source toolchain from the [CMD+RVL](https://cmdrvl.com) lineage and AI enablement practice. MIT-licensed. Contributions welcome from any practice or stack.*
+*`verify` is part of the open-source toolchain from [CMD+RVL](https://cmdrvl.com) ([CLI demos](https://cmdrvl.com/tools/) · [MCP servers](https://cmdrvl.com/mcp-servers/) · [workshops & engagements](https://cmdrvl.com/packages/)). MIT-licensed. Contributions welcome from any practice or stack.*
