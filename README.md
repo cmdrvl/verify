@@ -13,6 +13,8 @@ It answers one narrow question:
 
 **Do these declared constraints hold for these bound inputs?**
 
+> **Try `verify` offline in your browser:** Walk through the interactive 4-step demo and copy-ready Claude Artifact prompt (backed by [`@cmdrvl/web`](https://github.com/cmdrvl/web) WASM) at **[cmdrvl.com/tools/verify/](https://cmdrvl.com/tools/verify/)** (zero uploads, works offline) · Browse all 15 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**.
+
 ---
 
 ## Quickstart
@@ -826,6 +828,19 @@ br sync --flush-only              # non-invasive; stage .beads/ in normal git wo
 ```
 
 For the full toolchain guide, see the [Agent Operator Guide](https://github.com/cmdrvl/.github/blob/main/profile/AGENT_PROMPT.md). Run `verify --describe` for this tool's machine-readable contract.
+
+---
+
+## Part of the CMD+RVL Open-Source Suite
+
+- **Interactive offline demo & Claude Artifact prompt: [cmdrvl.com/tools/verify/](https://cmdrvl.com/tools/verify/)**
+- **`lock`** ([demo](https://cmdrvl.com/tools/lock/) · [GitHub](https://github.com/cmdrvl/lock)) — pin artifact hashes, fingerprints, and tool versions into a self-hashed lockfile
+- **`pack`** ([demo](https://cmdrvl.com/tools/pack/) · [GitHub](https://github.com/cmdrvl/pack)) — seal locks, reports, and profiles into an offline-verifiable evidence pack
+- **`shape`** ([demo](https://cmdrvl.com/tools/shape/) · [GitHub](https://github.com/cmdrvl/shape)) — check schema, key, granularity, and type comparability before diffing
+- **`rvl`** ([demo](https://cmdrvl.com/tools/rvl/) · [GitHub](https://github.com/cmdrvl/rvl)) — rank the smallest set of numeric cells explaining >=95% of change
+- **`assess`** ([demo](https://cmdrvl.com/tools/assess/) · [GitHub](https://github.com/cmdrvl/assess)) — classify an evidence bundle into `PROCEED`, `PROCEED_WITH_RISK`, `ESCALATE`, or `BLOCK`
+
+Browse all 15 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**, embed browser verification with **[`@cmdrvl/web`](https://github.com/cmdrvl/web)**, or inspect the full open-source suite at **[github.com/cmdrvl](https://github.com/cmdrvl)**.
 
 ---
 
