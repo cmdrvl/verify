@@ -36,17 +36,23 @@ fn authored_keys_must_name_existing_columns_in_shortcut_and_compiled_runs() {
         "--no-witness",
         "--json",
     ];
-    for rows in ["id,amount\n1,90\n", "id,amount\n1,-90\n"] {
-        fs::write(work.path().join("input.csv"), rows).unwrap();
-        for args in [&shortcut[..], &batch[..]] {
-            let output = run(args);
-            assert_eq!(output.status.code(), Some(2), "{output:?}");
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(report["outcome"], "REFUSAL");
-            assert_eq!(report["refusal"]["code"], "E_FIELD_NOT_FOUND");
-            assert_eq!(report["refusal"]["detail"]["binding"], "input");
-            assert_eq!(report["refusal"]["detail"]["key_field"], "absent");
-        }
+    fs::write(work.path().join("input.csv"), "id,amount\n1,90\n").unwrap();
+    for args in [&shortcut[..], &batch[..]] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "REFUSAL");
+        assert_eq!(report["refusal"]["code"], "E_FIELD_NOT_FOUND");
+        assert_eq!(report["refusal"]["detail"]["binding"], "input");
+        assert_eq!(report["refusal"]["detail"]["key_field"], "absent");
+    }
+
+    fs::write(work.path().join("input.csv"), "id,amount\n1,-90\n").unwrap();
+    for args in [&shortcut[..], &batch[..]] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "FAIL");
     }
 
     fs::write(work.path().join("input.csv"), "id,absent,amount\n1,a,90\n").unwrap();

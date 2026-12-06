@@ -15,8 +15,7 @@ use verify_core::{
         BindingReport, ExecutionMode, InputVerification, Outcome, ResultStatus, VerifyReport,
     },
     validation::{
-        analyze_predicate, portable_relation_columns, routes_to_portable_engine,
-        validate_constraint_predicates,
+        portable_relation_columns, routes_to_portable_engine, validate_constraint_predicates,
     },
 };
 use verify_duckdb::{
@@ -292,7 +291,6 @@ fn run_batch_inner(
     let strings = StringReading::new(inputs.clone(), limits);
     let context = prepare_batch_context(&constraints, inputs, limits)
         .map_err(|error| load_refusal(&constraints, &constraint_hash, &error))?;
-    validate_binding_keys(&constraints, &constraint_hash, context.bindings(), None)?;
 
     // 7. Optional lock verification.
     let lock_results = verify_locks_if_present(
@@ -399,12 +397,21 @@ fn run_shortcut_inner(
     let context = prepare_batch_context(&constraints, inputs, limits)
         .map_err(|error| load_refusal(&constraints, &constraint_hash, &error))?;
 
-    validate_binding_keys(
-        &constraints,
-        &constraint_hash,
-        context.bindings(),
-        supplied_key.map(String::as_str),
-    )?;
+    // A key supplied on the command line must name a column.
+    if let Some(column) = supplied_key
+        && context
+            .bindings()
+            .get(&binding_name)
+            .is_some_and(|loaded| loaded.column(column).is_none())
+    {
+        return Err(batch_refusal_ctx(
+            &constraints.constraint_set_id,
+            &constraint_hash,
+            RefusalCode::FieldNotFound,
+            format!("--key {column} names no column of binding {binding_name}"),
+            json!({ "binding": binding_name, "cli_key_field": column }),
+        ));
+    }
 
     // 7. Optional lock verification.
     let lock_results = verify_locks_if_present(
@@ -423,65 +430,6 @@ fn run_shortcut_inner(
         strings,
         lock_results,
     )
-}
-
-/// Declared row keys must exist even when no rule needs to report a failure.
-fn validate_binding_keys(
-    constraints: &ConstraintSet,
-    constraint_hash: &str,
-    registry: &BindingRegistry,
-    supplied_key: Option<&str>,
-) -> Result<(), VerifyReport> {
-    for binding in &constraints.bindings {
-        let Some(loaded) = registry.get(&binding.name) else {
-            continue;
-        };
-        for column in &binding.key_fields {
-            if loaded.column(column).is_some() {
-                continue;
-            }
-            if let Some(rule) = constraints.rules.iter().find(|rule| {
-                if let Check::Predicate {
-                    binding: anchor,
-                    expr,
-                } = &rule.check
-                    && rule.portability == Portability::BatchOnly
-                {
-                    return analyze_predicate(anchor, expr)
-                        .participating_bindings
-                        .contains(&binding.name);
-                }
-                false
-            }) {
-                return Err(binding_predicate_refusal(
-                    constraints,
-                    constraint_hash,
-                    &registry.binding_reports(),
-                    &BindingPredicateError::FieldNotFound {
-                        rule_id: rule.id.clone(),
-                        binding: binding.name.clone(),
-                        field: column.clone(),
-                    },
-                ));
-            }
-            let (source, detail_field) = if supplied_key == Some(column.as_str()) {
-                ("--key", "cli_key_field")
-            } else {
-                ("key_fields entry", "key_field")
-            };
-            return Err(batch_refusal_ctx(
-                &constraints.constraint_set_id,
-                constraint_hash,
-                RefusalCode::FieldNotFound,
-                format!(
-                    "{source} {column} names no column of binding {}",
-                    binding.name
-                ),
-                json!({ "binding": binding.name, (detail_field): column }),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The hash of an in-memory contract, as the one-step path has no compiled file.
@@ -726,6 +674,29 @@ fn evaluate_batch(
             unreliable_column_refusal(constraints, constraint_hash, &registry, &report.bindings)
     {
         return Err(refusal);
+    }
+
+    // A missing authored key cannot support a PASS. Keep rule failures and existing refusals.
+    if report.outcome == Outcome::Pass {
+        for binding in &constraints.bindings {
+            if let Some(loaded) = registry.get(&binding.name)
+                && let Some(column) = binding
+                    .key_fields
+                    .iter()
+                    .find(|key| loaded.column(key).is_none())
+            {
+                return Err(batch_refusal_ctx(
+                    &constraints.constraint_set_id,
+                    constraint_hash,
+                    RefusalCode::FieldNotFound,
+                    format!(
+                        "key_fields entry {column} names no column of binding {}",
+                        binding.name
+                    ),
+                    json!({ "binding": binding.name, "key_field": column }),
+                ));
+            }
+        }
     }
 
     Ok(report)

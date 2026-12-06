@@ -564,11 +564,11 @@ A `DECIMAL` with more digits or a larger scale than 0.7.6 could convert made it 
 
 `ground --schema` (or `--describe`, `--input-schema`) and `compile --input-schema` now print the schemas of what you write, with no other arguments. `compile --schema` now prints the compiled artifact's schema; 0.7.6 printed the report schema there. `--schema` and `--describe` also work before `ground` and `compile`. `verify --schema` is unchanged.
 
-### Behaviour changes in 0.9.3
+### Behaviour changes in 0.9.4
 
-Both `verify run` and the one-step shortcut require every declared
-`key_fields` entry to name a column in its binding. A missing key column
-returns `E_FIELD_NOT_FOUND` before evaluating any rules.
+Both `verify run` and the one-step shortcut refuse an otherwise passing
+run with `E_FIELD_NOT_FOUND` when a declared `key_fields` column is missing.
+Existing rule failures and more specific refusals still take precedence.
 
 ### Behaviour changes in 0.9.0
 
