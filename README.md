@@ -564,6 +564,13 @@ A `DECIMAL` with more digits or a larger scale than 0.7.6 could convert made it 
 
 `ground --schema` (or `--describe`, `--input-schema`) and `compile --input-schema` now print the schemas of what you write, with no other arguments. `compile --schema` now prints the compiled artifact's schema; 0.7.6 printed the report schema there. `--schema` and `--describe` also work before `ground` and `compile`. `verify --schema` is unchanged.
 
+### Behaviour changes in 0.9.5
+
+`verify ground` keeps numbers in separate HTML cells and blocks independent.
+A percent such as `5.50%` grounds when the next cell contains a date such as
+`02/2025`. Inline mixed fractions such as `5 1/2` still return
+`E_NUMBER_UNBOUND`, as do bare numbers covered by a table scale declaration.
+
 ### Behaviour changes in 0.9.4
 
 Both `verify run` and the one-step shortcut refuse an otherwise passing

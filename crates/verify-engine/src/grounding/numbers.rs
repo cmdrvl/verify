@@ -926,13 +926,22 @@ fn read_number(document: &Document<'_>, core: usize) -> NumberToken {
 }
 
 /// Numbers that only mean something together: ranges, dates, ratios and spaced digit groups.
-fn link(document: &Document<'_>, tokens: &mut [NumberToken]) {
+fn link(document: &Document<'_>, breaks: &[TagBreak], tokens: &mut [NumberToken]) {
     // Right to left, so a borrowed scale carries along a list: "1.2, 1.3 and 1.5 million".
     let mut borrowed = vec![false; tokens.len()];
     for index in (1..tokens.len()).rev() {
         let (earlier, later) = tokens.split_at_mut(index);
         let (first, second) = (&mut earlier[index - 1], &mut later[0]);
         if first.suffix_end_index > second.core_start_index {
+            continue;
+        }
+        // An HTML boundary contributes a space to the visible text, but cannot
+        // join numbers from separate cells or blocks into one expression.
+        let next_break = breaks.partition_point(|tag| tag.offset < first.end);
+        if breaks
+            .get(next_break)
+            .is_some_and(|tag| tag.offset < second.start)
+        {
             continue;
         }
         let between: String = document.chars[first.suffix_end_index..second.core_start_index]
@@ -948,12 +957,16 @@ fn link(document: &Document<'_>, tokens: &mut [NumberToken]) {
                         '/' | ':' | '\'' | '\u{2019}' | '_' | '^' | '*' | '\u{d7}'
                     )
             });
-        // "5 1/2" and "5 ½"
+        let first_digits = document.slice(first.core_start_index, first.core_end_index);
+        // "5 1/2" and "5 ½": the first token must be an unscaled integer.
         let mixed = between == " "
+            && !first.scaled
+            && first_digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b',')
             && (document.at(second.core_end_index) == Some('/')
                 || !document.chars[second.core_start_index].is_ascii());
         // "41 200"
-        let first_digits = document.slice(first.core_start_index, first.core_end_index);
         let second_digits = document.slice(second.core_start_index, second.core_end_index);
         let spaced_group = between == " "
             && !first.scaled
@@ -1057,7 +1070,7 @@ pub(super) fn tokens(
             index += 1;
         }
     }
-    link(&document, &mut found);
+    link(&document, breaks, &mut found);
 
     for token in &mut found {
         // Breaks are in document order, so only those beside this number need a look.

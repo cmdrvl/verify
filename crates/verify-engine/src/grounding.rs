@@ -1526,6 +1526,75 @@ mod tests {
     }
 
     #[test]
+    fn numeric_links_stay_within_html_blocks_and_mixed_fractions_require_unscaled_integers() {
+        for (document, quote, value, scale, passes) in [
+            (
+                "<table><tr><td>5.50%</td><td>02/2025</td></tr></table>",
+                "5.50%",
+                "5.5",
+                "percent",
+                true,
+            ),
+            (
+                "<table><tr><td>10.00%</td><td>03/2024</td></tr></table>",
+                "10.00%",
+                "10",
+                "percent",
+                true,
+            ),
+            (
+                "<table><tr><td>41</td><td>200</td></tr></table>",
+                "41",
+                "41",
+                "units",
+                true,
+            ),
+            (
+                "<table><tr><td>41</td><td>200</td></tr></table>",
+                "200",
+                "200",
+                "units",
+                true,
+            ),
+            ("<p>10 to</p><p>20 million</p>", "10", "10", "units", true),
+            ("<p>10 to 20 million</p>", "10", "10", "units", false),
+            ("<p>5.50% 02/2025</p>", "5.50%", "5.5", "percent", true),
+            ("<p>5.5 1/2</p>", "5.5", "5.5", "units", true),
+            ("<p>5 1/2</p>", "5", "5", "units", false),
+            ("<p>5 ½</p>", "5", "5", "units", false),
+            ("<p>41 200</p>", "41", "41", "units", false),
+            (
+                "<p>Amounts in millions</p><table><tr><td>41</td><td>200</td></tr></table>",
+                "41",
+                "41",
+                "units",
+                false,
+            ),
+        ] {
+            let docs = BTreeMap::from([(
+                "filing".to_owned(),
+                GroundingDocument::new("holding.html", document.as_bytes().to_vec()),
+            )]);
+            let start = document.find(quote).unwrap();
+            let claims = claim_json(quote, start, start + quote.len(), Some(value), Some(scale));
+            let claims = parse_claims_jsonl(claims.as_bytes()).unwrap();
+            let report = evaluate(&claims, &docs, "sha256:claims", None).unwrap();
+            if passes {
+                assert_eq!(report.outcome, Outcome::Pass, "{document}: {report:?}");
+            } else {
+                assert_eq!(report.outcome, Outcome::Fail, "{document}: {report:?}");
+                assert!(
+                    report
+                        .results
+                        .iter()
+                        .any(|rule| rule.rule_id.ends_with("E_NUMBER_UNBOUND")),
+                    "{document}: {report:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn exact_and_whitespace_quotes_and_numeric_scales_pass() {
         let bytes = b"Revenue was $42.5 million.";
         let exact = parse_claims_jsonl(
