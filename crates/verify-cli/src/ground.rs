@@ -37,6 +37,9 @@ pub const AFTER_HELP: &str = r#"CLAIMS_JSONL holds one JSON object per line; `-`
              case does not matter; a lone b or t is not accepted)
   unit       optional, only with value and scale: for example USD, $, percent or bps. It
              passes only if the document states it on the number
+  allow_spaced_minus   optional true to recognize a spaced unary minus included in the quote
+  sign_convention      strict (default) or accounting_parens to interpret balanced parentheses
+                       as negative. Include both parentheses in the quote.
 
 Example line:
 {"claim_id":"cash","source":"filing","quote":"USD 41.2 million","value":41.2,"scale":"millions","unit":"USD"}

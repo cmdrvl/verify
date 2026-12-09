@@ -33,6 +33,7 @@ use verify_core::constraint::{
     Aggregate, Binding, Check, ColumnReference, MembershipOperand, PredicateExpression,
     PredicateOperand, Rule,
 };
+use verify_core::validation::{columns_ordered, predicate_orderings};
 
 use crate::{
     BindingColumn, BindingRegistry,
@@ -587,7 +588,7 @@ fn ordered_against_another_shape(
         }
         Check::Predicate { binding, expr } => {
             let mut comparisons = Vec::new();
-            orderings(expr, &mut comparisons);
+            predicate_orderings(expr, &mut comparisons);
             for [left, right] in comparisons {
                 for (side, other) in [(left, right), (right, left)] {
                     let PredicateOperand::Column(column) = side else {
@@ -620,61 +621,6 @@ fn ordered_against_another_shape(
 }
 
 /// The columns a predicate or aggregate rule puts in order. A query's SQL is not read.
-fn columns_ordered(check: &Check) -> BTreeSet<(String, String)> {
-    let mut ordered = BTreeSet::new();
-    match check {
-        Check::AggregateCompare {
-            binding, aggregate, ..
-        } => {
-            ordered.extend(
-                [&aggregate.min, &aggregate.max]
-                    .into_iter()
-                    .flatten()
-                    .map(|column| (binding.clone(), column.clone())),
-            );
-        }
-        Check::Predicate { binding, expr } => {
-            let mut comparisons = Vec::new();
-            orderings(expr, &mut comparisons);
-            for operand in comparisons.into_iter().flatten() {
-                if let PredicateOperand::Column(column) = operand {
-                    let owner = column.binding.as_deref().unwrap_or(binding);
-                    ordered.insert((owner.to_owned(), column.column.clone()));
-                }
-            }
-        }
-        Check::Unique { .. }
-        | Check::NotNull { .. }
-        | Check::ForeignKey { .. }
-        | Check::RowCount { .. }
-        | Check::QueryZeroRows { .. } => {}
-    }
-    ordered
-}
-
-/// The two sides of every `lt`, `lte`, `gt` and `gte` in a predicate.
-fn orderings<'a>(expression: &'a PredicateExpression, found: &mut Vec<&'a [PredicateOperand; 2]>) {
-    match expression {
-        PredicateExpression::Gt { gt: operands }
-        | PredicateExpression::Gte { gte: operands }
-        | PredicateExpression::Lt { lt: operands }
-        | PredicateExpression::Lte { lte: operands } => found.push(operands),
-        PredicateExpression::And { and: expressions }
-        | PredicateExpression::Or { or: expressions } => {
-            for expression in expressions {
-                orderings(expression, found);
-            }
-        }
-        PredicateExpression::Not { not } => orderings(not, found),
-        PredicateExpression::Eq { .. }
-        | PredicateExpression::Ne { .. }
-        | PredicateExpression::In { .. }
-        | PredicateExpression::Column(_)
-        | PredicateExpression::IsNull { .. }
-        | PredicateExpression::IsBlank { .. } => {}
-    }
-}
-
 /// The columns a predicate or portable rule names. A row count reads no value.
 fn columns_read(check: &Check) -> BTreeSet<(String, String)> {
     let mut reads = BTreeSet::new();

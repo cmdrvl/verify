@@ -198,6 +198,8 @@ impl PortableAuthoring {
 struct PortableBindingAuthoring {
     #[serde(default, deserialize_with = "deserialize_optional_key_fields")]
     key_fields: Option<Vec<String>>,
+    #[serde(default)]
+    column_types: std::collections::BTreeMap<String, verify_core::constraint::ColumnType>,
 }
 
 impl PortableBindingAuthoring {
@@ -208,6 +210,9 @@ impl PortableBindingAuthoring {
         {
             ensure_named_list("key_fields", key_fields)?;
         }
+        for column in self.column_types.keys() {
+            require_non_empty("column_types column", column)?;
+        }
 
         Ok(())
     }
@@ -217,6 +222,7 @@ impl PortableBindingAuthoring {
             name,
             kind: BindingKind::Relation,
             key_fields: self.key_fields.unwrap_or_default(),
+            column_types: self.column_types,
         }
     }
 }

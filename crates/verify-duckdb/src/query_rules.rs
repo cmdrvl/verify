@@ -241,6 +241,19 @@ enum SqlToken {
     Word { upper: String, is_call: bool },
     SingleQuoted,
     Other,
+    Ordering,
+}
+
+/// A SQL statement containing a relational ordering test. The caller cannot
+/// prove which columns an opaque SQL expression orders through aliases.
+pub fn query_has_relational_order(query: &str) -> bool {
+    tokenize_statements(query).is_ok_and(|statements| {
+        statements.into_iter().flatten().any(|token| match token {
+            SqlToken::Ordering => true,
+            SqlToken::Word { upper, .. } => upper == "BETWEEN",
+            _ => false,
+        })
+    })
 }
 
 /// Accept a single read-only query and refuse everything else, deterministically,
@@ -300,7 +313,7 @@ pub fn validate_read_only_query(query: &str) -> Result<(), String> {
                 }
                 previous_word = None;
             }
-            SqlToken::Other => previous_word = None,
+            SqlToken::Other | SqlToken::Ordering => previous_word = None,
         }
     }
     Ok(())
@@ -358,6 +371,20 @@ fn tokenize_statements(query: &str) -> Result<Vec<Vec<SqlToken>>, String> {
             ';' => {
                 statements.push(Vec::new());
                 index += 1;
+            }
+            '<' if next == Some('>') => {
+                index += 2;
+                push(&mut statements, SqlToken::Other);
+            }
+            '<' | '>' => {
+                let previous = index.checked_sub(1).and_then(|index| chars.get(index));
+                let token = if current == '>' && matches!(previous, Some('-' | '=')) {
+                    SqlToken::Other
+                } else {
+                    SqlToken::Ordering
+                };
+                index += 1;
+                push(&mut statements, token);
             }
             c if is_word_start(c) => {
                 let start = index;

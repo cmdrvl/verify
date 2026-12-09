@@ -226,8 +226,8 @@ subcommand (`verify docter`) is refused with exit `2` and a "did you mean
 ## Commands
 
 ```text
-verify run <COMPILED_CONSTRAINTS> --bind <NAME=PATH> [--lock <LOCKFILE>] [--json] [--sample-affected <N>] [--explicit] [--no-witness]
-verify <DATASET> --rules <AUTHORING> [--key <FIELD>] [--json] [--sample-affected <N>] [--explicit] [--no-witness]
+verify run <COMPILED_CONSTRAINTS> --bind <NAME=PATH> [--lock <LOCKFILE>] [--json] [--sample-affected <N>] [--fail-on <any|error>] [--explicit] [--no-witness]
+verify <DATASET> --rules <AUTHORING> [--key <FIELD>] [--json] [--sample-affected <N>] [--fail-on <any|error>] [--explicit] [--no-witness]
 verify ground <CLAIMS_JSONL|-> --bind <NAME=DOCUMENT> --lock <LOCKFILE> [--isolate-claims] [--json] [--explicit] [--no-witness]
 verify compile <AUTHORING> [--out <OUTPUT>] [--check] [--json]
 verify compile --schema
@@ -419,6 +419,24 @@ FAIL INPUT_LOAN_ID_PRESENT binding=input key.loan_id=LN-42 field=loan_id value=n
 ```
 
 When a failing rule has many localized rows, `--sample-affected <N>` limits the human output to the first `N` affected entries per failing rule and adds a preview note when additional entries were omitted. JSON output is unchanged.
+
+Use `--fail-on error` to exit zero when only advisory rules fail. The report
+still carries `FAIL`, `WARN_ONLY`, and the individual failures. The default
+`--fail-on any` exits one for any failed rule.
+
+Declare opaque strings with `column_types: { label: text }` on the binding.
+CSV and Excel loads preserve the declared column as text. Embedded inputs
+must supply strings or nulls. Comparisons for equality, nullity, and uniqueness
+can use date-shaped text. Predicates that order a declared text field refuse.
+SQL rules with explicit text columns may use equality and substring tests.
+SQL rules with relational ordering refuse because the engine cannot attribute
+arbitrary SQL comparisons to their original declared columns.
+
+For `verify ground` numeric claims, `allow_spaced_minus: true` enables a spaced
+unary minus included in the quote. `sign_convention: accounting_parens` enables
+a negative value when the quote includes both accounting parentheses. Claims
+keep strict sign interpretation by default. A percent sign in another HTML
+table cell cannot supply the scale of a number.
 
 ### Known issue: CSV date columns that load as text
 

@@ -350,6 +350,15 @@ validated, hashed, packed, and embedded.
 | `name` | string | yes | Logical relation name used by rules |
 | `kind` | string | yes | V0 only allows `relation` |
 | `key_fields` | string[] | no | Canonical localization key for failed rows |
+| `column_types` | object | no | Column names mapped to `text` for opaque string semantics |
+
+CSV and Excel readers preserve declared text before inference. Embedded rows
+provide strings or nulls for this role. Declared text can be tested for
+equality, uniqueness, and nullity even when it resembles a date. Relational
+ordering on declared text refuses. When SQL may read declared text, relational
+ordering operators in the statement refuse because column provenance through
+arbitrary expressions and aliases is unavailable. Compiled artifacts and
+witness run parameters record the declarations.
 
 #### Rule fields
 
@@ -1324,6 +1333,10 @@ Outcome semantics are exact:
 - `PASS` — zero failed rules
 - `FAIL` — one or more failed rules
 - `REFUSAL` — execution did not complete and `refusal` is populated
+
+`--fail-on error` changes the process status of `WARN_ONLY` from 1 to 0.
+The report stays `FAIL`, including the individual advisory results. The
+default `--fail-on any` retains the original process statuses.
 
 ### Output (human)
 

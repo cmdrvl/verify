@@ -125,11 +125,13 @@ mod tests {
                 name: "zeta".to_owned(),
                 kind: BindingKind::Relation,
                 key_fields: Vec::new(),
+                column_types: Default::default(),
             },
             Binding {
                 name: "alpha".to_owned(),
                 kind: BindingKind::Relation,
                 key_fields: vec!["loan_id".to_owned()],
+                column_types: Default::default(),
             },
         ];
         constraint_set.rules = vec![

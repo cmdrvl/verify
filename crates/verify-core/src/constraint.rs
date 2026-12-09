@@ -40,6 +40,14 @@ pub struct Binding {
         deserialize_with = "deserialize_key_fields"
     )]
     pub key_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub column_types: std::collections::BTreeMap<String, ColumnType>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnType {
+    Text,
 }
 
 fn deserialize_key_fields<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>

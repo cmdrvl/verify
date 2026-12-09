@@ -384,6 +384,7 @@ struct Prefix {
     start: usize,
     currencies: Vec<Currency>,
     negative_at: Option<usize>,
+    explicit_plus: bool,
     paren_at: Option<usize>,
     unclear_sign: bool,
 }
@@ -485,7 +486,7 @@ pub(super) fn currency_markers(text: &str, tokens: &[NumberToken]) -> Vec<(usize
     markers
 }
 
-fn prefix(document: &Document<'_>, core: usize) -> Prefix {
+fn prefix(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> Prefix {
     let mut found = Prefix {
         start: core,
         ..Prefix::default()
@@ -510,9 +511,13 @@ fn prefix(document: &Document<'_>, core: usize) -> Prefix {
             found.currencies.push(currency);
             cursor = start;
         } else if character == '(' {
+            if policy.accounting_parens && found.paren_at.is_some() {
+                found.unclear_sign = true;
+            }
             found.paren_at = Some(end - 1);
             cursor = end - 1;
         } else if character == '+' {
+            found.explicit_plus = true;
             cursor = end - 1;
         } else if is_dash(character) {
             let sign = end - 1;
@@ -522,8 +527,15 @@ fn prefix(document: &Document<'_>, core: usize) -> Prefix {
                 break;
             }
             if is_minus_like(character) {
-                if !spaced && !before.is_some_and(is_word) && matches!(character, '-' | '\u{2212}')
+                if (!spaced || policy.allow_spaced_minus)
+                    && !before.is_some_and(is_word)
+                    && matches!(character, '-' | '\u{2212}')
                 {
+                    if policy.allow_spaced_minus
+                        && (found.negative_at.is_some() || found.explicit_plus)
+                    {
+                        found.unclear_sign = true;
+                    }
                     found.negative_at = Some(sign);
                 } else {
                     found.unclear_sign = true;
@@ -553,6 +565,9 @@ fn prefix(document: &Document<'_>, core: usize) -> Prefix {
         cursor
     });
     if word.eq_ignore_ascii_case("negative") || word.eq_ignore_ascii_case("minus") {
+        found.unclear_sign = true;
+    }
+    if policy.allow_spaced_minus && found.explicit_plus && found.negative_at.is_some() {
         found.unclear_sign = true;
     }
     found
@@ -785,7 +800,7 @@ fn starts_number(document: &Document<'_>, index: usize) -> bool {
                 .is_none_or(|previous| !document.chars[previous].is_alphanumeric()))
 }
 
-fn read_number(document: &Document<'_>, core: usize) -> NumberToken {
+fn read_number(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> NumberToken {
     let mut core_end = core + 1;
     while let Some(character) = document.at(core_end) {
         let continues = character.is_numeric()
@@ -797,7 +812,7 @@ fn read_number(document: &Document<'_>, core: usize) -> NumberToken {
         core_end += 1;
     }
 
-    let before = prefix(document, core);
+    let before = prefix(document, core, policy);
     let mut currencies = before.currencies.clone();
     let preceding = core.checked_sub(1).map(|index| document.chars[index]);
     // `Q3`, `v2`, `COVID-19`: letters run into the digits. A currency code may (`USD41`).
@@ -878,8 +893,11 @@ fn read_number(document: &Document<'_>, core: usize) -> NumberToken {
         required_end = required_end.max(end);
     }
     if let Some(end) = paren_end {
-        unbound = true;
+        unbound |=
+            !policy.accounting_parens || before.negative_at.is_some() || before.explicit_plus;
         required_end = required_end.max(end);
+    } else if policy.accounting_parens && before.paren_at.is_some() {
+        unbound = true;
     }
     // "500-": a trailing minus.
     if document.at(required_end).is_some_and(is_minus_like)
@@ -901,7 +919,7 @@ fn read_number(document: &Document<'_>, core: usize) -> NumberToken {
         .then(|| parse_core(document.slice(core, core_end)))
         .flatten()
         .and_then(|mut decimal| {
-            if before.negative_at.is_some() {
+            if before.negative_at.is_some() || (policy.accounting_parens && paren_end.is_some()) {
                 decimal.coefficient = decimal.coefficient.checked_neg()?;
             }
             Some((decimal, scale))
@@ -926,7 +944,12 @@ fn read_number(document: &Document<'_>, core: usize) -> NumberToken {
 }
 
 /// Numbers that only mean something together: ranges, dates, ratios and spaced digit groups.
-fn link(document: &Document<'_>, breaks: &[TagBreak], tokens: &mut [NumberToken]) {
+fn link(
+    document: &Document<'_>,
+    breaks: &[TagBreak],
+    tokens: &mut [NumberToken],
+    policy: super::SignPolicy,
+) {
     // Right to left, so a borrowed scale carries along a list: "1.2, 1.3 and 1.5 million".
     let mut borrowed = vec![false; tokens.len()];
     for index in (1..tokens.len()).rev() {
@@ -991,7 +1014,9 @@ fn link(document: &Document<'_>, breaks: &[TagBreak], tokens: &mut [NumberToken]
                 | ", or"
         ) || (word.chars().count() == 1 && word.chars().all(is_dash));
         borrowed[index - 1] = !first.scaled && (second.scaled || borrowed[index]) && joins;
-        if tight || spaced_group || mixed {
+        let ambiguous_spaced_range =
+            policy.allow_spaced_minus && matches!(word.as_str(), "-" | "−" | "–" | "—");
+        if tight || spaced_group || mixed || ambiguous_spaced_range {
             first.value = None;
             second.value = None;
         } else if borrowed[index - 1] {
@@ -1060,29 +1085,32 @@ pub(super) fn tokens(
     text: &str,
     breaks: &[TagBreak],
     tables: &[(usize, usize)],
+    policy: super::SignPolicy,
 ) -> Vec<NumberToken> {
     let document = Document::new(text);
     let mut found = Vec::new();
     let mut index = 0;
     while index < document.chars.len() {
         if starts_number(&document, index) {
-            let number = read_number(&document, index);
+            let number = read_number(&document, index, policy);
             index = number.core_end_index;
             found.push(number);
         } else {
             index += 1;
         }
     }
-    link(&document, breaks, &mut found);
+    link(&document, breaks, &mut found, policy);
 
     for token in &mut found {
         // Breaks are in document order, so only those beside this number need a look.
-        let from = breaks.partition_point(|tag| tag.offset + 1 < token.start);
+        let from = breaks.partition_point(|tag| tag.offset + 1 < token.required_start);
         let to = token.required_end.max(token.end + 1);
         let mut near = breaks[from..].iter().take_while(|tag| tag.offset <= to);
         let across_tags = near.any(|tag| {
             // The scale word or percent sign sits in another element.
             (token.end <= tag.offset && tag.offset < token.required_end)
+                || ((policy.accounting_parens || policy.allow_spaced_minus)
+                    && token.required_start <= tag.offset && tag.offset < token.start)
                 // A footnote marker or exponent follows the digits, or the digits are one.
                 || (tag.raised && (tag.offset == token.end || tag.offset + 1 == token.start))
         });

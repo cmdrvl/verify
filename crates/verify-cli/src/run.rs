@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use clap::{ArgAction, Args};
+use clap::{ArgAction, Args, ValueEnum};
 use cmdrvl_core::hash::{Algorithm, hash_bytes};
 use serde_json::{Map, Value, json};
 use verify_core::{
@@ -15,7 +15,8 @@ use verify_core::{
         BindingReport, ExecutionMode, InputVerification, Outcome, ResultStatus, VerifyReport,
     },
     validation::{
-        portable_relation_columns, routes_to_portable_engine, validate_constraint_predicates,
+        declared_text_ordering, portable_relation_columns, routes_to_portable_engine,
+        validate_constraint_predicates,
     },
 };
 use verify_duckdb::{
@@ -31,6 +32,13 @@ use crate::witness::{self, WitnessInput};
 
 pub const SHORTCUT_SUBCOMMAND: &str = "__shortcut__";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum FailOn {
+    #[default]
+    Any,
+    Error,
+}
+
 #[derive(Debug, Clone, Args, Default)]
 pub struct CommonRunArgs {
     #[arg(long = "lock", action = ArgAction::Append, value_name = "LOCKFILE")]
@@ -45,6 +53,9 @@ pub struct CommonRunArgs {
     pub sample_affected: Option<usize>,
     #[arg(long)]
     pub no_witness: bool,
+    /// Exit successfully on advisory warnings alone when set to error.
+    #[arg(long, value_enum, default_value = "any")]
+    pub fail_on: FailOn,
     /// Include raw failing keys and cell values (default output is redacted).
     #[arg(long)]
     pub explicit: bool,
@@ -75,6 +86,7 @@ pub struct ShortcutArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunExit {
     Pass,
+    Advisory,
     Fail,
     Refusal,
 }
@@ -82,7 +94,7 @@ pub enum RunExit {
 impl RunExit {
     pub const fn exit_code(self) -> u8 {
         match self {
-            Self::Pass => 0,
+            Self::Pass | Self::Advisory => 0,
             Self::Fail => 1,
             Self::Refusal => 2,
         }
@@ -91,7 +103,7 @@ impl RunExit {
     pub const fn witness_outcome(self) -> &'static str {
         match self {
             Self::Pass => "PASS",
-            Self::Fail => "FAIL",
+            Self::Fail | Self::Advisory => "FAIL",
             Self::Refusal => "REFUSAL",
         }
     }
@@ -157,36 +169,42 @@ impl RunCommandResult {
 // ---------------------------------------------------------------------------
 
 pub fn execute(args: RunArgs) -> RunCommandResult {
+    let mut column_types = BTreeMap::new();
     let key = match RedactionKey::from_env() {
         Ok(key) => key,
         Err(error) => {
             let mut result =
                 RunCommandResult::refusal(redaction_key_refusal(error), args.common.json);
-            append_witness_for_run(&args, &mut result);
+            append_witness_for_run(&args, &mut result, &column_types);
             return result;
         }
     };
-    let mut report = run_batch(&args, key.as_ref());
+    let mut report = match run_batch_inner(&args, key.as_ref(), &mut column_types) {
+        Ok(report) | Err(report) => report,
+    };
     redact_unless_explicit(&mut report, &args.common, key.as_ref());
-    let mut result = report_to_result(report, args.common.json, args.common.sample_affected);
-    append_witness_for_run(&args, &mut result);
+    let mut result = execution_result(report, &args.common);
+    append_witness_for_run(&args, &mut result, &column_types);
     result
 }
 
 pub fn execute_shortcut(args: ShortcutArgs) -> RunCommandResult {
+    let mut column_types = BTreeMap::new();
     let key = match RedactionKey::from_env() {
         Ok(key) => key,
         Err(error) => {
             let mut result =
                 RunCommandResult::refusal(redaction_key_refusal(error), args.common.json);
-            append_witness_for_shortcut(&args, &mut result);
+            append_witness_for_shortcut(&args, &mut result, &column_types);
             return result;
         }
     };
-    let mut report = run_shortcut(&args, key.as_ref());
+    let mut report = match run_shortcut_inner(&args, key.as_ref(), &mut column_types) {
+        Ok(report) | Err(report) => report,
+    };
     redact_unless_explicit(&mut report, &args.common, key.as_ref());
-    let mut result = report_to_result(report, args.common.json, args.common.sample_affected);
-    append_witness_for_shortcut(&args, &mut result);
+    let mut result = execution_result(report, &args.common);
+    append_witness_for_shortcut(&args, &mut result, &column_types);
     result
 }
 
@@ -232,15 +250,10 @@ pub(crate) fn redaction_key_refusal(error: KeyError) -> VerifyReport {
 // Batch run path  (verify run <compiled> --bind name=path ...)
 // ---------------------------------------------------------------------------
 
-fn run_batch(args: &RunArgs, key: Option<&RedactionKey>) -> VerifyReport {
-    match run_batch_inner(args, key) {
-        Ok(report) | Err(report) => report,
-    }
-}
-
 fn run_batch_inner(
     args: &RunArgs,
     key: Option<&RedactionKey>,
+    column_types: &mut BTreeMap<String, Value>,
 ) -> Result<VerifyReport, VerifyReport> {
     // 1. Read compiled constraints from disk.
     let constraint_bytes = std::fs::read(&args.compiled_constraints).map_err(|error| {
@@ -271,6 +284,7 @@ fn run_batch_inner(
 
     // 4. Validate the compiled contract before reading any bound input.
     validate_compiled_constraints(&constraints, &constraint_hash)?;
+    record_column_types(&constraints, column_types);
 
     // 5. Parse --bind NAME=PATH arguments.
     let inputs = parse_bind_args(&args.binds).map_err(|message| {
@@ -315,18 +329,14 @@ fn run_batch_inner(
 // Shortcut path  (verify <dataset> --rules <authoring> [--key col])
 // ---------------------------------------------------------------------------
 
-fn run_shortcut(args: &ShortcutArgs, key: Option<&RedactionKey>) -> VerifyReport {
-    match run_shortcut_inner(args, key) {
-        Ok(report) | Err(report) => report,
-    }
-}
-
 fn run_shortcut_inner(
     args: &ShortcutArgs,
     key: Option<&RedactionKey>,
+    column_types: &mut BTreeMap<String, Value>,
 ) -> Result<VerifyReport, VerifyReport> {
     // 1. Compile authoring YAML/SQL into a ConstraintSet.
     let mut constraints = compile_authoring(&args.rules)?;
+    record_column_types(&constraints, column_types);
 
     // 2. --key supplies key_fields only where authoring declared none. One that disagrees
     //    with authored key_fields is refused: it never rewrites the authored contract.
@@ -525,6 +535,37 @@ fn evaluate_batch(
             if let Some(binding_report) = bindings.get_mut(name) {
                 binding_report.input_verification = Some(verification.clone());
             }
+        }
+    }
+    for rule in &constraints.rules {
+        let ordered_text =
+            declared_text_ordering(&rule.check, &constraints.bindings).or_else(|| {
+                match &rule.check {
+                    Check::QueryZeroRows { query, .. }
+                        if verify_duckdb::query_rules::query_has_relational_order(query) =>
+                    {
+                        constraints.bindings.iter().find_map(|binding| {
+                            binding
+                                .column_types
+                                .keys()
+                                .next()
+                                .map(|column| (binding.name.clone(), column.clone()))
+                        })
+                    }
+                    _ => None,
+                }
+            });
+        if let Some((binding, column)) = ordered_text {
+            let mut report = VerifyReport::refusal(
+                ExecutionMode::Batch,
+                constraints.constraint_set_id.clone(),
+                constraint_hash,
+                RefusalCode::UnreliableColumn,
+                "ordering declared text is not enabled",
+                json!({"columns": [{"rule_id": rule.id, "binding": binding, "column": column, "reason": "text_order"}]}),
+            );
+            report.bindings = bindings;
+            return Err(report);
         }
     }
 
@@ -1190,6 +1231,18 @@ pub(crate) fn report_to_result(
     }
 }
 
+fn execution_result(report: VerifyReport, common: &CommonRunArgs) -> RunCommandResult {
+    let advisory = common.fail_on == FailOn::Error
+        && report.outcome == Outcome::Fail
+        && report.summary.by_severity.error == 0
+        && report.summary.by_severity.warn > 0;
+    let mut result = report_to_result(report, common.json, common.sample_affected);
+    if advisory {
+        result.exit = RunExit::Advisory;
+    }
+    result
+}
+
 pub(crate) fn sha256_of_bytes(bytes: &[u8]) -> String {
     hash_bytes(Algorithm::Sha256, bytes)
 }
@@ -1290,15 +1343,35 @@ fn compile_authoring(path: &Path) -> Result<ConstraintSet, VerifyReport> {
 // Witness helpers
 // ---------------------------------------------------------------------------
 
-fn append_witness_for_run(args: &RunArgs, result: &mut RunCommandResult) {
+fn record_column_types(constraints: &ConstraintSet, metadata: &mut BTreeMap<String, Value>) {
+    metadata.extend(
+        constraints
+            .bindings
+            .iter()
+            .filter(|binding| !binding.column_types.is_empty())
+            .map(|binding| (binding.name.clone(), json!(binding.column_types))),
+    );
+}
+
+fn append_witness_for_run(
+    args: &RunArgs,
+    result: &mut RunCommandResult,
+    column_types: &BTreeMap<String, Value>,
+) {
     if args.common.no_witness {
         return;
     }
 
     let mut params = Map::new();
     params.insert("surface".to_owned(), Value::String("run".to_owned()));
+    if args.common.fail_on == FailOn::Error {
+        params.insert("fail_on".to_owned(), json!("error"));
+    }
     params.insert("json".to_owned(), Value::Bool(args.common.json));
     params.insert("binds".to_owned(), Value::Array(bind_names(&args.binds)));
+    if !column_types.is_empty() {
+        params.insert("column_types".to_owned(), json!(column_types));
+    }
 
     if let Some(max_rows) = args.common.max_rows {
         params.insert("max_rows".to_owned(), Value::Number(max_rows.into()));
@@ -1326,13 +1399,23 @@ fn append_witness_for_run(args: &RunArgs, result: &mut RunCommandResult) {
     }
 }
 
-fn append_witness_for_shortcut(args: &ShortcutArgs, result: &mut RunCommandResult) {
+fn append_witness_for_shortcut(
+    args: &ShortcutArgs,
+    result: &mut RunCommandResult,
+    column_types: &BTreeMap<String, Value>,
+) {
     if args.common.no_witness {
         return;
     }
 
     let mut params = Map::new();
     params.insert("surface".to_owned(), Value::String("shortcut".to_owned()));
+    if !column_types.is_empty() {
+        params.insert("column_types".to_owned(), json!(column_types));
+    }
+    if args.common.fail_on == FailOn::Error {
+        params.insert("fail_on".to_owned(), json!("error"));
+    }
     params.insert("json".to_owned(), Value::Bool(args.common.json));
 
     if let Some(key) = &args.key {

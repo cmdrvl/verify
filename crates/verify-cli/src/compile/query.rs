@@ -147,6 +147,7 @@ impl SqlAuthoring {
             .map(|name| Binding {
                 name: name.clone(),
                 kind: BindingKind::Relation,
+                column_types: Default::default(),
                 key_fields: if *name == key_binding {
                     key_fields.clone()
                 } else {

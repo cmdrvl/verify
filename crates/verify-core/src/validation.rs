@@ -9,6 +9,69 @@ use crate::constraint::{
     PredicateOperand, Rule,
 };
 
+/// Columns used by relational ordering, including extrema.
+pub fn columns_ordered(check: &Check) -> BTreeSet<(String, String)> {
+    let mut ordered = BTreeSet::new();
+    match check {
+        Check::AggregateCompare {
+            binding, aggregate, ..
+        } => {
+            ordered.extend(
+                [&aggregate.min, &aggregate.max]
+                    .into_iter()
+                    .flatten()
+                    .map(|column| (binding.clone(), column.clone())),
+            );
+        }
+        Check::Predicate { binding, expr } => {
+            let mut comparisons = Vec::new();
+            predicate_orderings(expr, &mut comparisons);
+            for operand in comparisons.into_iter().flatten() {
+                if let PredicateOperand::Column(column) = operand {
+                    let owner = column.binding.as_deref().unwrap_or(binding);
+                    ordered.insert((owner.to_owned(), column.column.clone()));
+                }
+            }
+        }
+        _ => {}
+    }
+    ordered
+}
+
+pub fn declared_text_ordering(
+    check: &Check,
+    bindings: &[crate::constraint::Binding],
+) -> Option<(String, String)> {
+    columns_ordered(check)
+        .into_iter()
+        .find(|(binding, column)| {
+            bindings.iter().any(|declared| {
+                declared.name == *binding && declared.column_types.contains_key(column)
+            })
+        })
+}
+
+/// The two sides of every relational ordering operator in a predicate.
+pub fn predicate_orderings<'a>(
+    expression: &'a PredicateExpression,
+    found: &mut Vec<&'a [PredicateOperand; 2]>,
+) {
+    match expression {
+        PredicateExpression::Gt { gt: operands }
+        | PredicateExpression::Gte { gte: operands }
+        | PredicateExpression::Lt { lt: operands }
+        | PredicateExpression::Lte { lte: operands } => found.push(operands),
+        PredicateExpression::And { and: expressions }
+        | PredicateExpression::Or { or: expressions } => {
+            for expression in expressions {
+                predicate_orderings(expression, found);
+            }
+        }
+        PredicateExpression::Not { not } => predicate_orderings(not, found),
+        _ => {}
+    }
+}
+
 /// A column reference with an omitted binding resolved against its predicate anchor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedColumnReference {
@@ -500,6 +563,7 @@ mod tests {
             name: name.to_owned(),
             kind: BindingKind::Relation,
             key_fields: key_fields.iter().map(|field| (*field).to_owned()).collect(),
+            column_types: Default::default(),
         }
     }
 
@@ -810,6 +874,7 @@ mod tests {
                 name: "tape".to_owned(),
                 kind: BindingKind::Relation,
                 key_fields: Vec::new(),
+                column_types: Default::default(),
             }],
             rules: vec![Rule {
                 id: "TAPE_NOT_EMPTY".to_owned(),

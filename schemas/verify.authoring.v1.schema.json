@@ -15,6 +15,12 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "column_types": {
+            "type": "object",
+            "propertyNames": { "pattern": "\\S" },
+            "additionalProperties": { "const": "text" },
+            "description": "Explicit opaque text columns. Ordering is not enabled."
+          },
           "key_fields": {
             "type": "array",
             "items": { "type": "string", "pattern": "\\S" },

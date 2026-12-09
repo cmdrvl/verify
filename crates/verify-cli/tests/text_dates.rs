@@ -11,6 +11,58 @@ use tempfile::tempdir;
 
 const REFUSED: &str = "E_UNRELIABLE_COLUMN";
 
+#[test]
+fn fail_on_error_changes_only_the_exit_status_for_advisory_failures() {
+    let directory = tempdir().unwrap();
+    let csv = directory.path().join("input.csv");
+    fs::write(&csv, "id,d\na,value\n").unwrap();
+    let path = directory.path().join("constraints.json");
+    for (severity, advisory_exit, band) in [("warn", 0, "WARN_ONLY"), ("error", 1, "ERROR_PRESENT")]
+    {
+        fs::write(
+            &path,
+            json!({
+                "version":"verify.constraint.v1", "constraint_set_id":"advisory",
+                "bindings":[{"name":"input","kind":"relation","key_fields":["id"]}],
+                "rules":[{"id":"r","severity":severity,"portability":"portable","check":{
+                    "op":"predicate","binding":"input","expr":{"eq":[d(),"different"]}
+                }}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let run = |flags: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_verify"))
+                .arg("run")
+                .arg(&path)
+                .args([
+                    "--bind",
+                    &format!("input={}", csv.display()),
+                    "--json",
+                    "--no-witness",
+                ])
+                .args(flags)
+                .env_remove("VERIFY_REDACTION_KEY")
+                .output()
+                .unwrap()
+        };
+        let strict = run(&[]);
+        let advisory = run(&["--fail-on", "error"]);
+        assert_eq!(
+            strict.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&strict.stdout)
+        );
+        assert_eq!(advisory.status.code(), Some(advisory_exit));
+        assert_eq!(strict.stdout, advisory.stdout);
+        let report: Value = serde_json::from_slice(&advisory.stdout).unwrap();
+        assert_eq!(report["outcome"], "FAIL");
+        assert_eq!(report["policy_signals"]["severity_band"], band);
+        assert_eq!(report["results"][0]["status"], "fail");
+    }
+}
+
 /// `(binding, CSV text)`.
 type Tables<'a> = &'a [(&'a str, &'a str)];
 

@@ -25,11 +25,13 @@ fn constraints() -> ConstraintSet {
                 name: "loans".to_owned(),
                 kind: BindingKind::Relation,
                 key_fields: vec!["loan_id".to_owned()],
+                column_types: Default::default(),
             },
             Binding {
                 name: "properties".to_owned(),
                 kind: BindingKind::Relation,
                 key_fields: vec!["property_id".to_owned()],
+                column_types: Default::default(),
             },
         ],
         rules: vec![
@@ -276,6 +278,7 @@ fn embedded_executor_refuses_batch_only_rules() {
         name: "loans".to_owned(),
         kind: BindingKind::Relation,
         key_fields: vec!["loan_id".to_owned()],
+        column_types: Default::default(),
     }];
     constraints.rules = vec![Rule {
         id: "SQL_ONLY_CHECK".to_owned(),
@@ -375,6 +378,7 @@ fn embedded_executor_refuses_incomparable_predicate_operands_with_context() {
             name: "loans".to_owned(),
             kind: BindingKind::Relation,
             key_fields: vec!["loan_id".to_owned()],
+            column_types: Default::default(),
         }],
         rules: vec![Rule {
             id: "AMOUNT_IS_ZERO".to_owned(),

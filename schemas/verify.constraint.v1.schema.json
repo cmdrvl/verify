@@ -48,6 +48,11 @@
         "kind": {
           "const": "relation"
         },
+        "column_types": {
+          "type": "object",
+          "propertyNames": { "pattern": "\\S" },
+          "additionalProperties": { "const": "text" }
+        },
         "key_fields": {
           "type": "array",
           "minItems": 1,

@@ -498,6 +498,7 @@ mod tests {
                 name: (*name).to_owned(),
                 kind: BindingKind::Relation,
                 key_fields: Vec::new(),
+                column_types: Default::default(),
             })
             .collect();
         constraints

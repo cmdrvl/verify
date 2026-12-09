@@ -54,14 +54,25 @@ impl BindingFormat {
         }
     }
 
-    fn create_sql(self, binding_name: &str, path: &Path) -> String {
-        let relation_name = quote_identifier(binding_name);
+    fn create_sql(self, binding: &Binding, path: &Path) -> String {
+        let relation_name = quote_identifier(&binding.name);
         let escaped_path = sql_string_literal(path);
+        let text_types = if binding.column_types.is_empty() {
+            String::new()
+        } else {
+            let columns = binding
+                .column_types
+                .keys()
+                .map(|name| format!("'{}': 'VARCHAR'", name.replace('\'', "''")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(", header=true, types={{{columns}}}")
+        };
 
         match self {
             // An Excel binding is loaded from the CSV written for the selected worksheet.
             Self::Csv | Self::Xlsx => format!(
-                "CREATE TEMP TABLE {relation_name} AS SELECT * FROM read_csv_auto('{escaped_path}', nullstr='{CSV_NULL_SENTINEL}');"
+                "CREATE TEMP TABLE {relation_name} AS SELECT * FROM read_csv_auto('{escaped_path}', nullstr='{CSV_NULL_SENTINEL}'{text_types});"
             ),
             Self::Json => format!(
                 "CREATE TEMP TABLE {relation_name} AS SELECT * FROM read_json_auto('{escaped_path}');"
@@ -604,7 +615,7 @@ fn load_single_binding(
             &typed.columns,
             &as_text,
         )?,
-        None => format.create_sql(&declared.name, load_path),
+        None => format.create_sql(&declared, load_path),
     };
     match connection.execute_batch(&load_sql) {
         Ok(()) => {}
@@ -641,6 +652,20 @@ fn load_single_binding(
             source,
         }
     })?;
+    for column in declared.column_types.keys() {
+        if !columns
+            .iter()
+            .any(|loaded| loaded.name == *column && loaded.data_type == "VARCHAR")
+        {
+            return Err(BatchBindingError::FormatDetect {
+                binding: declared.name.clone(),
+                path: path.clone(),
+                detail: format!(
+                    "declared text column {column:?} is missing or is not stored as text"
+                ),
+            });
+        }
+    }
 
     if matches!(format, BindingFormat::Json | BindingFormat::Jsonl) {
         enforce_row_oriented_json(&declared.name, &path, &columns)?;
@@ -673,7 +698,14 @@ fn load_single_binding(
             );
             let mut lossy =
                 crate::lossy_csv::lossy_columns(connection, &declared.name, &as_text, &columns);
-            let text = crate::lossy_csv::text_columns(connection, &declared.name, &columns);
+            let mut text = crate::lossy_csv::text_columns(connection, &declared.name, &columns);
+            for name in declared.column_types.keys() {
+                if text.doubted.get(name) == Some(&ColumnDoubt::TextDate) {
+                    text.doubted.remove(name);
+                }
+                text.year_first.remove(name);
+                text.unordered.insert(name.clone());
+            }
             lossy.extend(text.doubted);
             (lossy, text.unordered, text.year_first)
         } else {
@@ -1103,6 +1135,7 @@ mod tests {
                 name: (*name).to_owned(),
                 kind: BindingKind::Relation,
                 key_fields: Vec::new(),
+                column_types: Default::default(),
             })
             .collect();
         constraints

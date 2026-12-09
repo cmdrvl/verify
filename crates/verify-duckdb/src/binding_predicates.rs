@@ -2165,6 +2165,7 @@ mod tests {
             name: name.to_owned(),
             kind: BindingKind::Relation,
             key_fields: key_fields.iter().map(|field| (*field).to_owned()).collect(),
+            column_types: Default::default(),
         }
     }
 

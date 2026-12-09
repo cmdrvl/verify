@@ -93,6 +93,7 @@ fn portable_determinism_constraint() -> ConstraintSet {
         name: "input".to_owned(),
         kind: BindingKind::Relation,
         key_fields: vec!["loan_id".to_owned()],
+        column_types: Default::default(),
     }];
     constraints.rules = vec![
         Rule {

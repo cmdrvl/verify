@@ -60,6 +60,16 @@
       ],
       "description": "The scale of `value`, matched without regard to case. A percent or bps claim matches only a percent or basis-point figure."
     },
+    "allow_spaced_minus": {
+      "type": "boolean",
+      "default": false,
+      "description": "Opt in to binding a unary minus separated by whitespace when the quote includes the sign. Ranges still fail."
+    },
+    "sign_convention": {
+      "enum": ["strict", "accounting_parens"],
+      "default": "strict",
+      "description": "Opt in to interpreting a balanced pair of accounting parentheses as a negative. The quote must include both parentheses and any unit."
+    },
     "unit": {
       "type": ["string", "null"],
       "description": "Optional, only with value and scale: a currency code such as USD, a currency sign such as $, or percent or bps. It passes only if the document states it on the number; a bare $ does not establish USD, and other units are never established."

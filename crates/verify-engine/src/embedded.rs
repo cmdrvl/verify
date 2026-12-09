@@ -59,10 +59,25 @@ impl EmbeddedExecutor {
 enum EmbeddedEvaluationError {
     MissingBinding(String),
     UndeclaredBinding(String),
-    FieldNotFound { binding: String, field: String },
-    BadExpr { message: String, detail: Value },
+    FieldNotFound {
+        binding: String,
+        field: String,
+    },
+    BadExpr {
+        message: String,
+        detail: Value,
+    },
     BadConstraints(String),
-    BatchOnlyRule { rule_id: String, op: String },
+    UnreliableText {
+        binding: String,
+        field: String,
+        rule_id: Option<String>,
+        reason: &'static str,
+    },
+    BatchOnlyRule {
+        rule_id: String,
+        op: String,
+    },
 }
 
 pub fn evaluate(
@@ -93,6 +108,21 @@ pub fn evaluate(
     report.bindings = binding_reports(constraints, bindings);
 
     for rule in &constraints.rules {
+        if let Some((binding, field)) =
+            verify_core::validation::declared_text_ordering(&rule.check, &constraints.bindings)
+        {
+            return refusal_report(
+                constraints,
+                &constraint_hash,
+                bindings,
+                EmbeddedEvaluationError::UnreliableText {
+                    binding,
+                    field,
+                    rule_id: Some(rule.id.clone()),
+                    reason: "text_order",
+                },
+            );
+        }
         let result = match evaluate_rule(rule, &relations) {
             Ok(result) => result,
             Err(error) => {
@@ -128,10 +158,23 @@ fn validate_bindings(
         .collect::<BTreeSet<_>>();
 
     for binding in &constraints.bindings {
-        if !bindings.contains_key(binding.name.as_str()) {
+        let Some(input) = bindings.get(binding.name.as_str()) else {
             return Err(EmbeddedEvaluationError::MissingBinding(
                 binding.name.clone(),
             ));
+        };
+        for field in binding.column_types.keys() {
+            if input.relation.rows.iter().any(|row| {
+                row.get(field)
+                    .is_some_and(|value| !value.is_null() && !value.is_string())
+            }) {
+                return Err(EmbeddedEvaluationError::UnreliableText {
+                    binding: binding.name.clone(),
+                    field: field.clone(),
+                    rule_id: None,
+                    reason: "text_type",
+                });
+            }
         }
     }
 
@@ -243,6 +286,21 @@ impl EmbeddedEvaluationError {
 
     fn protocol_parts(self) -> (RefusalCode, String, serde_json::Value) {
         match self {
+            Self::UnreliableText {
+                binding,
+                field,
+                rule_id,
+                reason,
+            } => (
+                RefusalCode::UnreliableColumn,
+                if reason == "text_order" {
+                    "ordering declared text is not enabled"
+                } else {
+                    "declared text column contains a non-string value"
+                }
+                .to_owned(),
+                json!({ "columns": [{ "binding": binding, "column": field, "rule_id": rule_id, "reason": reason }] }),
+            ),
             Self::MissingBinding(binding) => (
                 RefusalCode::MissingBinding,
                 format!("embedded execution missing declared binding: {binding}"),

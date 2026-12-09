@@ -1,7 +1,7 @@
 {
   "schema_version": "operator.v1",
   "name": "verify",
-  "tool_version": "0.9.6",
+  "tool_version": "0.10.0",
   "contract_version": "1.0.0",
   "description": "Deterministic constraint evaluation over already-canonical named relations",
   "repository": "https://github.com/cmdrvl/verify",
@@ -11,8 +11,8 @@
   "invocation": {
     "binary": "verify",
     "usage": [
-      "verify run <COMPILED_CONSTRAINTS> --bind <NAME=PATH> [--lock <LOCKFILE>] [--json] [--sample-affected <N>] [--explicit] [--no-witness]",
-      "verify <DATASET> --rules <AUTHORING> [--key <FIELD>] [--json] [--sample-affected <N>] [--explicit] [--no-witness]",
+      "verify run <COMPILED_CONSTRAINTS> --bind <NAME=PATH> [--lock <LOCKFILE>] [--json] [--sample-affected <N>] [--fail-on <any|error>] [--explicit] [--no-witness]",
+      "verify <DATASET> --rules <AUTHORING> [--key <FIELD>] [--json] [--sample-affected <N>] [--fail-on <any|error>] [--explicit] [--no-witness]",
       "verify doctor triage --json",
       "verify capabilities --json",
       "verify robot-docs guide",
@@ -100,6 +100,12 @@
       "flag": "--sample-affected",
       "type": "integer",
       "description": "Limit human output to the first N localized affected entries per failing rule"
+    },
+    {
+      "name": "fail_on",
+      "flag": "--fail-on",
+      "type": "string",
+      "description": "any (default) or error. With error, an advisory-only FAIL report exits zero and retains WARN_ONLY."
     },
     {
       "name": "explicit",
@@ -213,7 +219,7 @@
       "name": "run",
       "description": "Evaluate compiled constraints against one or more named relation bindings",
       "status": "available",
-      "usage": "verify run <COMPILED_CONSTRAINTS> --bind <NAME=PATH> [--lock <LOCKFILE>] [--json] [--sample-affected <N>] [--explicit] [--no-witness]",
+      "usage": "verify run <COMPILED_CONSTRAINTS> --bind <NAME=PATH> [--lock <LOCKFILE>] [--json] [--sample-affected <N>] [--fail-on <any|error>] [--explicit] [--no-witness]",
       "read_only": false,
       "current_runtime_behavior": {
         "writes_witness": "unless --no-witness is set",

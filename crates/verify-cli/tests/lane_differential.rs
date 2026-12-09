@@ -2201,6 +2201,87 @@ fn report_essence(report: &Value) -> Value {
     })
 }
 
+#[test]
+fn declared_opaque_text_has_batch_and_embedded_parity() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("labels.csv");
+    fs::write(&path, "id,label\na,Series 2018-22A\nb,\"Total, December 31, 2025 (100.0%)*\"\nc,\"April 15, 2025\"\n").unwrap();
+    let rows = [
+        ("a", "Series 2018-22A"),
+        ("b", "Total, December 31, 2025 (100.0%)*"),
+        ("c", "April 15, 2025"),
+    ]
+    .into_iter()
+    .map(|(id, label)| {
+        BTreeMap::from([
+            ("id".to_owned(), json!(id)),
+            ("label".to_owned(), json!(label)),
+        ])
+    })
+    .collect();
+    let embedded = EmbeddedBindings::from([(
+        "input".to_owned(),
+        EmbeddedBinding::new(
+            "labels.csv",
+            "sha256:labels",
+            Relation::new(vec!["id".to_owned()], rows),
+        ),
+    )]);
+    for (expression, expected) in [
+        (json!({"ne": [{"column":"label"}, "unknown"]}), "PASS"),
+        (json!({"lt": [{"column":"label"}, "Z"]}), "REFUSAL"),
+    ] {
+        let mut constraints: ConstraintSet = serde_json::from_value(json!({
+            "version":"verify.constraint.v1", "constraint_set_id":"declared.text",
+            "bindings":[{"name":"input","kind":"relation","key_fields":["id"],"column_types":{"label":"text"}}],
+            "rules":[{"id":"r","severity":"error","portability":"portable","check":{
+                "op":"predicate","binding":"input","expr":expression
+            }}]
+        })).unwrap();
+        let batch = cli_report(directory.path(), &constraints, &[("input", &path)]);
+        let portable = serde_json::to_value(EmbeddedExecutor::evaluate(
+            &constraints,
+            "sha256:labels",
+            &embedded,
+        ))
+        .unwrap();
+        assert_eq!(batch["outcome"], expected, "{batch}");
+        assert_eq!(report_essence(&batch), report_essence(&portable));
+        if expected == "PASS" {
+            constraints.bindings[0].column_types.clear();
+            let undeclared = cli_report(directory.path(), &constraints, &[("input", &path)]);
+            assert_eq!(
+                undeclared["refusal"]["detail"]["columns"][0]["reason"], "text_date",
+                "{undeclared}"
+            );
+        } else {
+            assert_eq!(
+                batch["refusal"]["detail"]["columns"][0]["reason"],
+                "text_order"
+            );
+        }
+    }
+    let mut query_constraints = json!({
+        "version":"verify.constraint.v1", "constraint_set_id":"declared.text.sql",
+        "bindings":[{"name":"input","kind":"relation","key_fields":["id"],"column_types":{"label":"text"}}],
+        "rules":[{"id":"r","severity":"error","portability":"batch_only","check":{
+            "op":"query_zero_rows","bindings":["input"],
+            "query":"SELECT id AS key__id FROM input WHERE contains(label, 'no matching label')"
+        }}]
+    });
+    let constraints = serde_json::from_value(query_constraints.clone()).unwrap();
+    let batch = cli_report(directory.path(), &constraints, &[("input", &path)]);
+    assert_eq!(batch["outcome"], "PASS", "{batch}");
+    query_constraints["rules"][0]["check"]["query"] =
+        json!("SELECT id AS key__id FROM input WHERE label BETWEEN 'A' AND 'Z'");
+    let constraints = serde_json::from_value(query_constraints).unwrap();
+    let ordered = cli_report(directory.path(), &constraints, &[("input", &path)]);
+    assert_eq!(
+        ordered["refusal"]["detail"]["columns"][0]["reason"], "text_order",
+        "{ordered}"
+    );
+}
+
 /// `10` and `10.0` are the same protocol number: an embedded caller may pass either for a
 /// DECIMAL or DOUBLE column. Only integral values f64 holds exactly are rewritten.
 fn normalize_numbers(value: &mut Value) {

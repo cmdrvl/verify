@@ -6,6 +6,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
 };
 
 use cmdrvl_core::{
@@ -41,6 +42,21 @@ pub struct NumericClaim {
     pub scale: Scale,
     pub unit: Option<String>,
     target: Decimal,
+    sign: SignPolicy,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SignPolicy {
+    accounting_parens: bool,
+    allow_spaced_minus: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SignConvention {
+    #[default]
+    Strict,
+    AccountingParens,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,6 +342,10 @@ struct RawClaim {
     unit: Option<String>,
     #[serde(default)]
     scale: Option<String>,
+    #[serde(default)]
+    sign_convention: SignConvention,
+    #[serde(default)]
+    allow_spaced_minus: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -403,6 +423,10 @@ pub fn parse_claims_jsonl(input: &[u8]) -> Result<Vec<GroundingClaim>, Grounding
                     scale,
                     unit: raw.unit,
                     target,
+                    sign: SignPolicy {
+                        accounting_parens: raw.sign_convention == SignConvention::AccountingParens,
+                        allow_spaced_minus: raw.allow_spaced_minus,
+                    },
                 })
             }
             _ => {
@@ -977,6 +1001,11 @@ fn is_plain_markup(quote: &str) -> bool {
 struct PreparedText {
     /// `None` when the document is not UTF-8.
     normalized: Option<NormalizedText>,
+    numbers: [OnceLock<PreparedNumbers>; 4],
+}
+
+#[derive(Debug, Default)]
+struct PreparedNumbers {
     tokens: Vec<NumberToken>,
     markers: Vec<(usize, usize)>,
 }
@@ -1007,20 +1036,25 @@ impl PreparedDocument {
 
 impl PreparedText {
     fn new(document: &GroundingDocument) -> Self {
-        let normalized = normalize_html(&document.bytes);
-        let tokens = normalized
-            .as_ref()
-            .map(|document| numbers::tokens(&document.text, &document.breaks, &document.tables))
-            .unwrap_or_default();
-        let markers = normalized
-            .as_ref()
-            .map(|document| numbers::currency_markers(&document.text, &tokens))
-            .unwrap_or_default();
         Self {
-            normalized,
-            tokens,
-            markers,
+            normalized: normalize_html(&document.bytes),
+            numbers: Default::default(),
         }
+    }
+
+    fn numbers(&self, policy: SignPolicy) -> &PreparedNumbers {
+        let index =
+            usize::from(policy.accounting_parens) * 2 + usize::from(policy.allow_spaced_minus);
+        self.numbers[index].get_or_init(|| {
+            self.normalized
+                .as_ref()
+                .map_or_else(PreparedNumbers::default, |document| {
+                    let tokens =
+                        numbers::tokens(&document.text, &document.breaks, &document.tables, policy);
+                    let markers = numbers::currency_markers(&document.text, &tokens);
+                    PreparedNumbers { tokens, markers }
+                })
+        })
     }
 }
 
@@ -1030,11 +1064,13 @@ fn resolve_quote(
     prepared: &PreparedText,
 ) -> Result<QuoteResolution, GroundingError> {
     let target = normalize_whitespace(&claim.quote);
-    let PreparedText {
-        normalized: normalized_document,
-        tokens,
-        markers,
-    } = prepared;
+    let normalized_document = &prepared.normalized;
+    let PreparedNumbers { tokens, markers } = prepared.numbers(
+        claim
+            .numeric
+            .as_ref()
+            .map_or_else(SignPolicy::default, |numeric| numeric.sign),
+    );
 
     if let Some(span) = &claim.byte_span {
         if span.start > span.end || span.end > document.bytes.len() {
@@ -1600,6 +1636,113 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn grounding_sign_opt_ins_require_the_whole_token_and_remain_per_claim() {
+        for (document, quote, value, scale, accounting, spaced, passes) in [
+            ("(100)", "(100)", -100.0, "units", false, false, false),
+            ("(100)", "(100)", -100.0, "units", true, false, true),
+            ("(100)", "100", -100.0, "units", true, false, false),
+            ("(0)", "(0)", 0.0, "units", true, false, true),
+            ("(0.00%)", "(0.00%)", 0.0, "percent", true, false, true),
+            ("(1.25%)", "(1.25%)", -1.25, "percent", true, false, true),
+            ("(1.25)%", "(1.25)%", -1.25, "percent", true, false, true),
+            (
+                "(5.0) million",
+                "(5.0) million",
+                -5.0,
+                "millions",
+                true,
+                false,
+                true,
+            ),
+            ("($4.50)", "($4.50)", -4.50, "units", true, false, true),
+            ("(-5)", "(-5)", -5.0, "units", true, false, false),
+            ("(+5)", "(+5)", -5.0, "units", true, false, false),
+            ("(5", "5", 5.0, "units", true, false, false),
+            (
+                "Index - 1.15%",
+                "- 1.15%",
+                -1.15,
+                "percent",
+                false,
+                false,
+                false,
+            ),
+            (
+                "Index - 1.15%",
+                "- 1.15%",
+                -1.15,
+                "percent",
+                false,
+                true,
+                true,
+            ),
+            (
+                "Index − 1.15%",
+                "− 1.15%",
+                -1.15,
+                "percent",
+                false,
+                true,
+                true,
+            ),
+            (
+                "Index - 1.15%",
+                "1.15%",
+                1.15,
+                "percent",
+                false,
+                true,
+                false,
+            ),
+            ("10 - 20", "- 20", -20.0, "units", false, true, false),
+            ("10-20", "20", 20.0, "units", false, true, false),
+            ("10 – 20", "20", 20.0, "units", false, true, false),
+            ("COVID-19", "19", 19.0, "units", false, true, false),
+            (
+                "<td>(0.00)</td><td>%</td>",
+                "(0.00) %",
+                0.0,
+                "percent",
+                true,
+                false,
+                false,
+            ),
+        ] {
+            let docs = BTreeMap::from([(
+                "filing".to_owned(),
+                GroundingDocument::new("holding.html", document.as_bytes().to_vec()),
+            )]);
+            let input = json!({
+                "claim_id": "C1", "source": "filing", "quote": quote, "value": value, "scale": scale,
+                "sign_convention": if accounting { "accounting_parens" } else { "strict" },
+                "allow_spaced_minus": spaced,
+            });
+            let claims = parse_claims_jsonl(input.to_string().as_bytes()).unwrap();
+            let report = evaluate(&claims, &docs, "sha256:claims", None).unwrap();
+            assert_eq!(
+                report.outcome == Outcome::Pass,
+                passes,
+                "{document} {quote}: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_span_includes_trailing_nonbreaking_space_in_inline_markup() {
+        let text = "Value <span>3,080&nbsp;</span> was reported.";
+        let start = text.find("<span>").unwrap();
+        let end = text.find("</span>").unwrap() + "</span>".len();
+        let input = claim_json("3,080", start, end, Some("3080"), Some("units"));
+        let claims = parse_claims_jsonl(input.as_bytes()).unwrap();
+        let docs = BTreeMap::from([(
+            "filing".to_owned(),
+            GroundingDocument::new("holding.html", text.as_bytes().to_vec()),
+        )]);
+        let report = evaluate(&claims, &docs, "sha256:claims", None).unwrap();
+        assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
     }
 
     #[test]

@@ -64,6 +64,7 @@ fn constraints_with_bindings(bindings: &[&str]) -> ConstraintSet {
             name: (*binding).to_owned(),
             kind: BindingKind::Relation,
             key_fields: Vec::new(),
+            column_types: Default::default(),
         })
         .collect();
     constraints
