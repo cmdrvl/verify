@@ -842,8 +842,7 @@ struct NormalizedBuilder {
     origins: Vec<RawSpan>,
     pending_whitespace: Option<RawSpan>,
     breaks: Vec<TagBreak>,
-    /// A separating tag is part of the pending whitespace; `true` if it was `sup` or `sub`.
-    pending_break: Option<bool>,
+    pending_break: Option<TagBreak>,
     tables: Vec<(usize, usize)>,
     /// How many `table` elements are open, and where the outermost began.
     table_depth: usize,
@@ -866,9 +865,15 @@ impl NormalizedBuilder {
     }
 
     /// A tag (or a skipped element) that separates the text on either side of it.
-    fn separate(&mut self, origin: RawSpan, raised: bool) {
+    fn separate(&mut self, origin: RawSpan, raised: bool, block: bool) {
         self.push(' ', origin);
-        self.pending_break = Some(raised || self.pending_break == Some(true));
+        let pending = self.pending_break.get_or_insert(TagBreak {
+            offset: self.text.len(),
+            raised: false,
+            block: false,
+        });
+        pending.raised |= raised;
+        pending.block |= block;
     }
 
     fn push(&mut self, character: char, origin: RawSpan) {
@@ -890,11 +895,8 @@ impl NormalizedBuilder {
         if let Some(origin) = self.pending_whitespace.take()
             && !self.text.is_empty()
         {
-            if let Some(raised) = separated {
-                self.breaks.push(TagBreak {
-                    offset: self.text.len(),
-                    raised,
-                });
+            if let Some(boundary) = separated {
+                self.breaks.push(boundary);
             }
             self.text.push(' ');
             self.origins.push(origin);
@@ -1051,7 +1053,8 @@ impl PreparedText {
                 .map_or_else(PreparedNumbers::default, |document| {
                     let tokens =
                         numbers::tokens(&document.text, &document.breaks, &document.tables, policy);
-                    let markers = numbers::currency_markers(&document.text, &tokens);
+                    let markers =
+                        numbers::currency_markers(&document.text, &document.breaks, &tokens);
                     PreparedNumbers { tokens, markers }
                 })
         })
@@ -1257,7 +1260,7 @@ fn normalize_html(bytes: &[u8]) -> Option<NormalizedText> {
                 "style"
             };
             let end = skip_element(source, index, name);
-            builder.separate(RawSpan { start: index, end }, false);
+            builder.separate(RawSpan { start: index, end }, false, false);
             index = end;
             continue;
         }
@@ -1271,7 +1274,45 @@ fn normalize_html(bytes: &[u8]) -> Option<NormalizedText> {
             }
             if !INLINE_TAGS.contains(&name.as_str()) {
                 let raised = name == "sup" || name == "sub";
-                builder.separate(RawSpan { start: index, end }, raised);
+                let block = matches!(
+                    name.as_str(),
+                    "address"
+                        | "article"
+                        | "aside"
+                        | "blockquote"
+                        | "caption"
+                        | "dd"
+                        | "div"
+                        | "dl"
+                        | "dt"
+                        | "fieldset"
+                        | "figcaption"
+                        | "figure"
+                        | "footer"
+                        | "form"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "header"
+                        | "hr"
+                        | "li"
+                        | "main"
+                        | "nav"
+                        | "ol"
+                        | "p"
+                        | "pre"
+                        | "section"
+                        | "table"
+                        | "tbody"
+                        | "tfoot"
+                        | "thead"
+                        | "tr"
+                        | "ul"
+                );
+                builder.separate(RawSpan { start: index, end }, raised, block);
             }
             index = end;
             continue;
@@ -1743,6 +1784,89 @@ mod tests {
         )]);
         let report = evaluate(&claims, &docs, "sha256:claims", None).unwrap();
         assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
+    }
+
+    #[test]
+    fn numeric_affixes_do_not_cross_html_rows_or_blocks() {
+        for (document, quote, value) in [
+            (
+                "<table><tr><td>3,080</td></tr><tr><td>B+T Group</td></tr></table>",
+                "3,080",
+                "3080",
+            ),
+            (
+                "<table><tr><td>37,394</td></tr><tr><td>BP Veraison</td></tr></table>",
+                "37,394",
+                "37394",
+            ),
+            (
+                "<table><tr><td>85</td></tr><tr><td>CR Fitness</td></tr></table>",
+                "85",
+                "85",
+            ),
+            (
+                "<table><tr><td>50</td></tr><tr><td>PPT Group</td></tr></table>",
+                "50",
+                "50",
+            ),
+            ("<p>30</p><p>million entries</p>", "30", "30"),
+            ("<div>USD</div><div>20</div>", "20", "20"),
+            ("<div>minus</div><div>20</div>", "20", "20"),
+            ("<p>50 *</p><p>million entries</p>", "50", "50"),
+            ("<p>60 million</p><p>billion</p>", "60 million", "60"),
+        ] {
+            let start = document.find(quote).unwrap();
+            let docs = BTreeMap::from([(
+                "filing".to_owned(),
+                GroundingDocument::new("holding.html", document.as_bytes().to_vec()),
+            )]);
+            let scale = if quote.ends_with(" million") {
+                "millions"
+            } else {
+                "units"
+            };
+            for numeric in [None, Some(value)] {
+                let input = claim_json(
+                    quote,
+                    start,
+                    start + quote.len(),
+                    numeric,
+                    numeric.map(|_| scale),
+                );
+                let claims = parse_claims_jsonl(input.as_bytes()).unwrap();
+                let report = evaluate(&claims, &docs, "sha256:claims", None).unwrap();
+                assert_eq!(report.outcome, Outcome::Pass, "{document}: {report:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn html_row_boundaries_do_not_lend_signs_or_currency() {
+        for (document, value, unit) in [
+            ("<div>-</div><div>20</div>", -20, None),
+            (
+                "<table><tr><td>$</td></tr><tr><td>20</td></tr></table>",
+                20,
+                Some("$"),
+            ),
+            (
+                "<table><tr><td>20</td></tr><tr><td>US dollars</td></tr></table>",
+                20,
+                Some("USD"),
+            ),
+        ] {
+            let docs = BTreeMap::from([(
+                "filing".to_owned(),
+                GroundingDocument::new("holding.html", document.as_bytes().to_vec()),
+            )]);
+            let input = json!({
+                "claim_id": "C1", "source": "filing", "quote": "20",
+                "value": value, "scale": "units", "unit": unit, "allow_spaced_minus": true,
+            });
+            let claims = parse_claims_jsonl(input.to_string().as_bytes()).unwrap();
+            let report = evaluate(&claims, &docs, "sha256:claims", None).unwrap();
+            assert_eq!(report.outcome, Outcome::Fail, "{document}: {report:?}");
+        }
     }
 
     #[test]

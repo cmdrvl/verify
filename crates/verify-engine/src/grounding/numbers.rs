@@ -204,6 +204,8 @@ pub(super) struct TagBreak {
     pub offset: usize,
     /// A `sup` or `sub` tag: what follows may be a footnote marker or an exponent.
     pub raised: bool,
+    /// A row or block boundary that numeric affixes cannot cross.
+    pub block: bool,
 }
 
 /// Whether the document states a scale for its figures ("in millions", "(USD thousands)",
@@ -326,15 +328,17 @@ struct Document<'a> {
     text: &'a str,
     chars: Vec<char>,
     offsets: Vec<usize>,
+    breaks: &'a [TagBreak],
 }
 
 impl<'a> Document<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, breaks: &'a [TagBreak]) -> Self {
         let (offsets, chars) = text.char_indices().unzip();
         Self {
             text,
             chars,
             offsets,
+            breaks,
         }
     }
 
@@ -369,11 +373,24 @@ impl<'a> Document<'a> {
     }
 
     fn skip_space(&self, index: usize) -> usize {
-        if self.at(index) == Some(' ') {
+        if self.at(index) == Some(' ') && !self.crosses_block(index, index + 1) {
             index + 1
         } else {
             index
         }
+    }
+
+    fn crosses_block(&self, start: usize, end: usize) -> bool {
+        if start >= end {
+            return false;
+        }
+        let start = self.offset(start);
+        let end = self.offset(end);
+        let first = self.breaks.partition_point(|tag| tag.offset < start);
+        self.breaks[first..]
+            .iter()
+            .take_while(|tag| tag.offset < end)
+            .any(|tag| tag.block)
     }
 }
 
@@ -429,7 +446,11 @@ const SPACED_PREFIXES: [(&str, &str); 9] = [
 /// A prefix one space before the `$` at `symbol`, as its own word: where it starts, and its
 /// code. Line breaks, entities and tags have all become that one space by now.
 fn spaced_prefix(document: &Document<'_>, symbol: usize) -> Option<(usize, &'static str)> {
-    if document.at(symbol) != Some('$') || symbol == 0 || document.chars[symbol - 1] != ' ' {
+    if document.at(symbol) != Some('$')
+        || symbol == 0
+        || document.chars[symbol - 1] != ' '
+        || document.crosses_block(symbol - 1, symbol)
+    {
         return None;
     }
     let end = symbol - 1;
@@ -472,8 +493,12 @@ fn marker_at(document: &Document<'_>, symbol: usize) -> (usize, Currency) {
 /// Byte ranges of the currency markers of more than one character, in document order: a symbol
 /// with its prefix, and currency names written after a number. A quote may not start or end
 /// inside one.
-pub(super) fn currency_markers(text: &str, tokens: &[NumberToken]) -> Vec<(usize, usize)> {
-    let document = Document::new(text);
+pub(super) fn currency_markers(
+    text: &str,
+    breaks: &[TagBreak],
+    tokens: &[NumberToken],
+) -> Vec<(usize, usize)> {
+    let document = Document::new(text, breaks);
     let mut markers: Vec<(usize, usize)> = (0..document.chars.len())
         .filter(|index| is_currency_symbol(document.chars[*index]))
         .filter_map(|symbol| {
@@ -495,7 +520,7 @@ fn prefix(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> Pr
     loop {
         let spaced = cursor > 0 && document.chars[cursor - 1] == ' ';
         let end = if spaced { cursor - 1 } else { cursor };
-        if end == 0 {
+        if end == 0 || document.crosses_block(end, cursor) {
             break;
         }
         let character = document.chars[end - 1];
@@ -559,13 +584,16 @@ fn prefix(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> Pr
         }
         found.start = cursor;
     }
-    let (word, _) = document.word_before(if cursor > 0 && document.chars[cursor - 1] == ' ' {
+    let spoken_sign_end = if cursor > 0 && document.chars[cursor - 1] == ' ' {
         cursor - 1
     } else {
         cursor
-    });
-    if word.eq_ignore_ascii_case("negative") || word.eq_ignore_ascii_case("minus") {
-        found.unclear_sign = true;
+    };
+    if !document.crosses_block(spoken_sign_end, cursor) {
+        let (word, _) = document.word_before(spoken_sign_end);
+        if word.eq_ignore_ascii_case("negative") || word.eq_ignore_ascii_case("minus") {
+            found.unclear_sign = true;
+        }
     }
     if policy.allow_spaced_minus && found.explicit_plus && found.negative_at.is_some() {
         found.unclear_sign = true;
@@ -731,7 +759,9 @@ fn detached_scale(document: &Document<'_>, after: usize) -> Option<usize> {
                 | ']'
                 | ')'
         ) || (is_dash(character) && !is_joining_hyphen(character));
-        if !(mark || character == ' ' || (bracketed && character.is_ascii_alphanumeric())) {
+        if (character == ' ' && document.crosses_block(cursor, cursor + 1))
+            || !(mark || character == ' ' || (bracketed && character.is_ascii_alphanumeric()))
+        {
             break;
         }
         bracketed = (bracketed || character == '[') && character != ']';
@@ -757,8 +787,12 @@ fn trailing_currency(document: &Document<'_>, after: usize) -> Option<(Currency,
         let matches = rest
             .get(..phrase.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(phrase));
-        if matches && !rest[phrase.len()..].starts_with(is_word) {
-            return Some((currency, start + phrase.chars().count()));
+        let end = start + phrase.chars().count();
+        if matches
+            && !rest[phrase.len()..].starts_with(is_word)
+            && !document.crosses_block(start, end)
+        {
+            return Some((currency, end));
         }
     }
     let (word, end) = document.word_at(start);
@@ -1087,7 +1121,7 @@ pub(super) fn tokens(
     tables: &[(usize, usize)],
     policy: super::SignPolicy,
 ) -> Vec<NumberToken> {
-    let document = Document::new(text);
+    let document = Document::new(text, breaks);
     let mut found = Vec::new();
     let mut index = 0;
     while index < document.chars.len() {
