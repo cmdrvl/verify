@@ -378,13 +378,13 @@ fn tokenize_statements(query: &str) -> Result<Vec<Vec<SqlToken>>, String> {
             }
             '<' | '>' => {
                 let previous = index.checked_sub(1).and_then(|index| chars.get(index));
-                let token = if current == '>' && matches!(previous, Some('-' | '=')) {
+                let operator = if current == '>' && matches!(previous, Some('-' | '=')) {
                     SqlToken::Other
                 } else {
                     SqlToken::Ordering
                 };
                 index += 1;
-                push(&mut statements, token);
+                push(&mut statements, operator);
             }
             c if is_word_start(c) => {
                 let start = index;
