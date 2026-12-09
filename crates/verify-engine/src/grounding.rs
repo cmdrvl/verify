@@ -1526,7 +1526,7 @@ mod tests {
     }
 
     #[test]
-    fn numeric_links_stay_within_html_blocks_and_mixed_fractions_require_unscaled_integers() {
+    fn numeric_links_respect_html_boundaries_and_independent_scales() {
         for (document, quote, value, scale, passes) in [
             (
                 "<table><tr><td>5.50%</td><td>02/2025</td></tr></table>",
@@ -1558,6 +1558,14 @@ mod tests {
             ),
             ("<p>10 to</p><p>20 million</p>", "10", "10", "units", true),
             ("<p>10 to 20 million</p>", "10", "10", "units", false),
+            ("<p>11.00%/0.00%</p>", "11.00%", "11", "percent", true),
+            ("<p>11.00%/0.00%</p>", "0.00%", "0", "percent", true),
+            ("<p>100 bps/50 bps</p>", "100 bps", "100", "bps", true),
+            ("<p>100 bps/50 bps</p>", "50 bps", "50", "bps", true),
+            ("<p>9/30</p>", "9", "9", "units", false),
+            ("<p>1/2</p>", "1", "1", "units", false),
+            ("<p>10/20%</p>", "20%", "20", "percent", false),
+            ("<span>3,080&nbsp;</span>", "3,080", "3080", "units", true),
             ("<p>5.50% 02/2025</p>", "5.50%", "5.5", "percent", true),
             ("<p>5.5 1/2</p>", "5.5", "5.5", "units", true),
             ("<p>5 1/2</p>", "5", "5", "units", false),
@@ -1592,6 +1600,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn numeric_grounding_refuses_percent_across_html_cells() {
+        let text = "<table><tr><td>(0.00)</td><td>%</td></tr></table>";
+        let docs = BTreeMap::from([(
+            "filing".to_owned(),
+            GroundingDocument::new("holding.html", text.as_bytes().to_vec()),
+        )]);
+        let quote = "(0.00)";
+        let start = text.find(quote).unwrap();
+        let claims = claim_json(
+            quote,
+            start,
+            start + quote.len(),
+            Some("0"),
+            Some("percent"),
+        );
+        let claims = parse_claims_jsonl(claims.as_bytes()).unwrap();
+        let report = evaluate(&claims, &docs, "sha256:claims", None).unwrap();
+        assert_eq!(report.outcome, Outcome::Fail);
+        assert!(
+            report
+                .results
+                .iter()
+                .any(|rule| { rule.rule_id.ends_with("E_NUMBER_NOT_IN_SPAN") })
+        );
     }
 
     #[test]

@@ -948,6 +948,9 @@ fn link(document: &Document<'_>, breaks: &[TagBreak], tokens: &mut [NumberToken]
             .iter()
             .filter(|character| !is_currency_symbol(**character))
             .collect();
+        if between == "/" && first.scaled && second.scaled {
+            continue;
+        }
         // "9/30", "10-20", "3:1", "41'200", "5×10^6"
         let tight = !between.is_empty()
             && between.chars().all(|character| {
