@@ -7,6 +7,13 @@
 
 use super::{Decimal, Scale};
 
+/// Proven inline tag boundaries at the edges of an explicit numeric quote.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct InlineNumberEdges {
+    pub start: Option<usize>,
+    pub end: Option<usize>,
+}
+
 /// A currency stated next to a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Currency {
@@ -834,7 +841,12 @@ fn starts_number(document: &Document<'_>, index: usize) -> bool {
                 .is_none_or(|previous| !document.chars[previous].is_alphanumeric()))
 }
 
-fn read_number(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> NumberToken {
+fn read_number(
+    document: &Document<'_>,
+    core: usize,
+    policy: super::SignPolicy,
+    edges: InlineNumberEdges,
+) -> NumberToken {
     let mut core_end = core + 1;
     while let Some(character) = document.at(core_end) {
         let continues = character.is_numeric()
@@ -869,7 +881,7 @@ fn read_number(document: &Document<'_>, core: usize, policy: super::SignPolicy) 
         }
     }
     let (found, mut suffix_end) = suffix(document, scan_from, !currencies.is_empty());
-    let mut identifier = glued_to_name;
+    let mut identifier = glued_to_name && edges.start != Some(document.offset(core));
     let mut unbound = before.unclear_sign;
     let (scale, scaled) = match found {
         Suffix::None => (Scale::Units, false),
@@ -879,7 +891,7 @@ fn read_number(document: &Document<'_>, core: usize, policy: super::SignPolicy) 
             (Scale::Units, true)
         }
         Suffix::Identifier => {
-            identifier = true;
+            identifier |= edges.end != Some(document.offset(core_end));
             (Scale::Units, false)
         }
     };
@@ -1120,13 +1132,14 @@ pub(super) fn tokens(
     breaks: &[TagBreak],
     tables: &[(usize, usize)],
     policy: super::SignPolicy,
+    edges: InlineNumberEdges,
 ) -> Vec<NumberToken> {
     let document = Document::new(text, breaks);
     let mut found = Vec::new();
     let mut index = 0;
     while index < document.chars.len() {
         if starts_number(&document, index) {
-            let number = read_number(&document, index, policy);
+            let number = read_number(&document, index, policy, edges);
             index = number.core_end_index;
             found.push(number);
         } else {
@@ -1197,6 +1210,7 @@ pub(super) fn stands_alone(
     markers: &[(usize, usize)],
     start: usize,
     end: usize,
+    edges: InlineNumberEdges,
 ) -> bool {
     // Markers are in document order and do not overlap.
     let inside_marker = |position: usize| {
@@ -1215,7 +1229,8 @@ pub(super) fn stands_alone(
     }
     let mut before = text[..start].chars().rev();
     let (previous, earlier) = (before.next(), before.next());
-    if is_word(first)
+    if edges.start != Some(start)
+        && is_word(first)
         && previous.is_some_and(|previous| {
             is_word(previous)
                 || ((is_joining_hyphen(previous) || matches!(previous, '\'' | '\u{2019}'))
@@ -1232,7 +1247,7 @@ pub(super) fn stands_alone(
     if is_word(last)
         && let Some(next) = next
     {
-        if is_word(next) {
+        if is_word(next) && edges.end != Some(end) {
             return false;
         }
         if is_joining_hyphen(next) && later.is_some_and(is_word) {
@@ -1251,5 +1266,12 @@ pub(super) fn stands_alone(
     tokens[first_overlap..]
         .iter()
         .take_while(|token| token.start < end)
-        .all(|token| start <= token.required_start && token.required_end <= end)
+        .all(|token| {
+            start <= token.required_start
+                && token.required_end <= end
+                && !(edges.start == Some(start) && token.start == start && token.raw_start < start)
+                && !(edges.end == Some(end)
+                    && token.end == end
+                    && token.trailing_marker.is_some_and(|(from, _)| from == end))
+        })
 }

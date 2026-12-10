@@ -26,7 +26,7 @@ use verify_core::{
 
 mod numbers;
 
-use numbers::{Currency, NumberToken, TagBreak};
+use numbers::{Currency, InlineNumberEdges, NumberToken, TagBreak};
 
 pub const GROUNDING_CONSTRAINT_SET: &str = "grounding.v1";
 
@@ -1051,8 +1051,13 @@ impl PreparedText {
             self.normalized
                 .as_ref()
                 .map_or_else(PreparedNumbers::default, |document| {
-                    let tokens =
-                        numbers::tokens(&document.text, &document.breaks, &document.tables, policy);
+                    let tokens = numbers::tokens(
+                        &document.text,
+                        &document.breaks,
+                        &document.tables,
+                        policy,
+                        InlineNumberEdges::default(),
+                    );
                     let markers =
                         numbers::currency_markers(&document.text, &document.breaks, &tokens);
                     PreparedNumbers { tokens, markers }
@@ -1068,12 +1073,11 @@ fn resolve_quote(
 ) -> Result<QuoteResolution, GroundingError> {
     let target = normalize_whitespace(&claim.quote);
     let normalized_document = &prepared.normalized;
-    let PreparedNumbers { tokens, markers } = prepared.numbers(
-        claim
-            .numeric
-            .as_ref()
-            .map_or_else(SignPolicy::default, |numeric| numeric.sign),
-    );
+    let policy = claim
+        .numeric
+        .as_ref()
+        .map_or_else(SignPolicy::default, |numeric| numeric.sign);
+    let PreparedNumbers { tokens, markers } = prepared.numbers(policy);
 
     if let Some(span) = &claim.byte_span {
         if span.start > span.end || span.end > document.bytes.len() {
@@ -1090,17 +1094,34 @@ fn resolve_quote(
         let raw = &document.bytes[span.start..span.end];
         // The span must read the same on its own as it does where it sits in the document,
         // so it cannot start inside a comment, script or tag and borrow hidden text.
-        let matched = normalized_document.as_ref().and_then(|document| {
-            let (start, end) = span_projection(document, span)?;
-            let visible = &document.text[start..end];
+        let matched = normalized_document.as_ref().and_then(|normalized| {
+            let (start, end) = span_projection(normalized, span)?;
+            let visible = &normalized.text[start..end];
             let reads_alone = normalize_html(raw).is_some_and(|alone| alone.text == visible);
             let quoted = visible == target
                 || (raw == claim.quote.as_bytes() && is_plain_markup(&claim.quote));
-            (!target.is_empty()
-                && reads_alone
-                && quoted
-                && numbers::stands_alone(&document.text, tokens, markers, start, end))
-            .then(|| quoted_numbers(&document.text, tokens, start, end))
+            if target.is_empty() || !reads_alone || !quoted {
+                return None;
+            }
+            let ordinary = InlineNumberEdges::default();
+            if numbers::stands_alone(&normalized.text, tokens, markers, start, end, ordinary) {
+                return Some(quoted_numbers(&normalized.text, tokens, start, end));
+            }
+            let edges = inline_number_edges(&document.bytes, normalized, span, start, end);
+            if edges == ordinary {
+                return None;
+            }
+            // Recognize the number against the whole document so that affixes and
+            // document-wide scale declarations still constrain the claim.
+            let bounded = numbers::tokens(
+                &normalized.text,
+                &normalized.breaks,
+                &normalized.tables,
+                policy,
+                edges,
+            );
+            numbers::stands_alone(&normalized.text, &bounded, markers, start, end, edges)
+                .then(|| quoted_numbers(&normalized.text, &bounded, start, end))
         });
         if let Some(numbers) = matched {
             return Ok(QuoteResolution {
@@ -1206,13 +1227,87 @@ fn normalized_matches(
     while let Some(relative) = document.text[from..].find(target) {
         let start = from + relative;
         let end = start + target.len();
-        if numbers::stands_alone(&document.text, tokens, markers, start, end) {
+        if numbers::stands_alone(
+            &document.text,
+            tokens,
+            markers,
+            start,
+            end,
+            InlineNumberEdges::default(),
+        ) {
             matches.push((start, end));
         }
         // Occurrences may overlap, and a rejected one must not hide the next.
         from = start + first.len_utf8();
     }
     matches
+}
+
+fn inline_number_edges(
+    raw: &[u8],
+    document: &NormalizedText,
+    span: &ByteSpan,
+    start: usize,
+    end: usize,
+) -> InlineNumberEdges {
+    let text = &document.text;
+    let edge_at = |offset: usize, raw_offset: usize, closing: bool| {
+        let index = text[..offset].chars().count();
+        let previous = document.origins.get(index.checked_sub(1)?)?;
+        let next = document.origins.get(index)?;
+        let gap = std::str::from_utf8(raw.get(previous.end..next.start)?).ok()?;
+        let in_gap = raw_offset.checked_sub(previous.end)?;
+        inline_tag_boundary(gap, in_gap, closing).then_some(offset)
+    };
+    InlineNumberEdges {
+        start: (text[start..].starts_with(char::is_numeric)
+            && alphabetic_neighbor(text[..start].chars().rev()))
+        .then(|| edge_at(start, span.start, false))
+        .flatten(),
+        end: (text[..end].ends_with(char::is_numeric) && alphabetic_neighbor(text[end..].chars()))
+            .then(|| edge_at(end, span.end, true))
+            .flatten(),
+    }
+}
+
+fn alphabetic_neighbor(mut characters: impl Iterator<Item = char>) -> bool {
+    if !characters.next().is_some_and(char::is_alphabetic) {
+        return false;
+    }
+    let following = characters.find(|character| !character.is_alphabetic());
+    !following.is_some_and(|character| {
+        character.is_numeric()
+            || character == '_'
+            || (matches!(character, '+' | '-' | '−' | '.' | ',')
+                && characters.next().is_some_and(char::is_numeric))
+    })
+}
+
+/// The visible characters must be separated only by complete inline tags, with a
+/// closing tag beside the number on the right or an opening tag beside it on the left.
+fn inline_tag_boundary(gap: &str, edge: usize, closing: bool) -> bool {
+    let mut offset = 0;
+    let mut exact = edge == 0;
+    let mut opens_last = false;
+    while offset < gap.len() {
+        if !gap[offset..].starts_with('<') {
+            return false;
+        }
+        let Some(end) = find_tag_end(gap, offset) else {
+            return false;
+        };
+        let tag = &gap[offset..end];
+        if !INLINE_TAGS.contains(&tag_name(tag).as_str())
+            || tag.ends_with("/>")
+            || (offset == 0 && closing && !tag.starts_with("</"))
+        {
+            return false;
+        }
+        opens_last = !tag.starts_with("</");
+        exact |= edge == end;
+        offset = end;
+    }
+    !gap.is_empty() && exact && (closing || opens_last)
 }
 
 /// Characters that do not show: they must not split or hide a word.

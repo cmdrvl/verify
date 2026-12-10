@@ -2607,7 +2607,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "verify-cli"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "clap",
  "cmdrvl-core",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "verify-core"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2633,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "verify-duckdb"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "blake3",
  "cmdrvl-core",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "verify-engine"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "blake3",
  "cmdrvl-core",

@@ -172,6 +172,129 @@ fn the_four_reported_claims_fail_with_these_codes() {
 }
 
 #[test]
+fn explicit_inline_boundaries_ground_numbers_next_to_labels() {
+    let filing = "<p><span><ix:nonFraction name=\"units\">524,624</ix:nonFraction></span><span>units)</span></p>";
+    for supported in [
+        spanned(
+            "ends after a closing tag",
+            filing,
+            "524,624",
+            n("524624", "units"),
+            "524,624</ix:nonFraction>",
+        ),
+        spanned(
+            "ends at the text edge",
+            filing,
+            "524,624",
+            n("524624", "units"),
+            "524,624",
+        ),
+        spanned(
+            "starts at an opening tag",
+            "<p><b>Shares</b><i>524,624</i></p>",
+            "524,624",
+            n("524624", "units"),
+            "<i>524,624</i>",
+        ),
+        spanned(
+            "has labels on both sides",
+            "<p><b>Shares</b><i>524,624</i><em>units</em></p>",
+            "524,624",
+            n("524624", "units"),
+            "<i>524,624</i>",
+        ),
+    ] {
+        assert_eq!(verdict(&supported), "PASS", "{}", supported.name);
+    }
+
+    assert_none_pass(&[
+        case(
+            "quote only retains ordinary matching",
+            filing,
+            "524,624",
+            n("524624", "units"),
+        ),
+        spanned(
+            "same text node",
+            "<p>524,624units)</p>",
+            "524,624",
+            n("524624", "units"),
+            "524,624",
+        ),
+        spanned(
+            "cuts through grouped digits",
+            filing,
+            "524",
+            n("524", "units"),
+            "524",
+        ),
+        spanned(
+            "number continues through markup",
+            "<b>524</b><i>,624</i>",
+            "524",
+            n("524", "units"),
+            "<b>524</b>",
+        ),
+        spanned(
+            "word continues through markup",
+            "<b>convert</b><i>ible</i>",
+            "convert",
+            None,
+            "<b>convert</b>",
+        ),
+        spanned(
+            "span starts inside a tag",
+            "<b>Shares</b><i>524</i>",
+            "524",
+            n("524", "units"),
+            "i>524</i>",
+        ),
+        spanned(
+            "scientific exponent",
+            "<b>524</b><i>e+3</i>",
+            "524",
+            n("524", "units"),
+            "<b>524</b>",
+        ),
+        spanned(
+            "following scale changes the value",
+            "<b>524</b><i>million</i>",
+            "524",
+            n("524", "units"),
+            "<b>524</b>",
+        ),
+        spanned(
+            "following currency",
+            "<b>524</b><i>USD</i>",
+            "524",
+            n("524", "units"),
+            "<b>524</b>",
+        ),
+        spanned(
+            "preceding currency",
+            "<b>USD</b><i>524</i>",
+            "524",
+            n("524", "units"),
+            "<i>524</i>",
+        ),
+        spanned(
+            "document scale still reaches the value",
+            "<p>Amounts in millions</p><b>524</b><i>units</i>",
+            "524",
+            n("524", "units"),
+            "<b>524</b>",
+        ),
+        spanned(
+            "comparison still checks the numeric value",
+            filing,
+            "524,624",
+            n("524625", "units"),
+            "524,624",
+        ),
+    ]);
+}
+
+#[test]
 fn byte_spans_get_the_same_checks() {
     assert_none_pass(&[
         spanned(
