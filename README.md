@@ -871,6 +871,8 @@ For the full toolchain guide, see the [Agent Operator Guide](https://github.com/
 - **`rvl`** ([demo](https://cmdrvl.com/tools/rvl/) · [GitHub](https://github.com/cmdrvl/rvl)) — rank the smallest set of numeric cells explaining >=95% of change
 - **`assess`** ([demo](https://cmdrvl.com/tools/assess/) · [GitHub](https://github.com/cmdrvl/assess)) — classify an evidence bundle into `PROCEED`, `PROCEED_WITH_RISK`, `ESCALATE`, or `BLOCK`
 
+**In production ([Private Credit Watch](https://privatecredit.watch)):** `verify` checks [171 BDCs across 334 SEC reporting periods](https://privatecredit.watch/bdc) ($545.88B Q3 2026 declared fair value, all 334 Schedule of Investments totals reconciled to $0.00 against printed filings), including [Ares Capital (ARCC) XBRL and $5.31B SEC DERA tie-outs](https://privatecredit.watch/bdc/ARCC).
+
 **Pairing with hosted data & MCPs:** `verify` runs locally on your own files. When claims also touch public SEC filings or warehouse tables, pair it with [**Receipts MCP**](https://cmdrvl.com/tools/receipts/) (free CMBS ABS-EE/10-D claim checks), [**EDGAR MCP**](https://cmdrvl.com/tools/edgar/) (keyed SEC filing metadata), [**Evidence MCP**](https://cmdrvl.com/tools/evidence/) (keyed upstream lineage), or live `verify ground` over SEC HTML via the [**x402 Evidence Pack API**](https://cmdrvl.com/x402/). See an end-to-end 10-K + SVG grounding walkthrough in [AI Needs More Structure](https://cmdrvl.com/blog/ai-needs-more-structure/).
 
 Browse all 17 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**, embed browser verification with **[`@cmdrvl/web`](https://github.com/cmdrvl/web)**, or inspect the full open-source suite at **[github.com/cmdrvl](https://github.com/cmdrvl)**.
