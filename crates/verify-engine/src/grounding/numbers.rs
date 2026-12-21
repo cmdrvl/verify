@@ -213,6 +213,15 @@ pub(super) struct TagBreak {
     pub raised: bool,
     /// A row or block boundary that numeric affixes cannot cross.
     pub block: bool,
+    /// Counts openings even when empty cells share one normalized space.
+    pub cells_opened: u8,
+    pub cell_closed: bool,
+}
+
+impl TagBreak {
+    fn is_cell(&self) -> bool {
+        self.cells_opened != 0 || self.cell_closed
+    }
 }
 
 /// Whether the document states a scale for its figures ("in millions", "(USD thousands)",
@@ -399,6 +408,27 @@ impl<'a> Document<'a> {
             .take_while(|tag| tag.offset < end)
             .any(|tag| tag.block)
     }
+
+    fn cell_break_at(&self, index: usize) -> Option<usize> {
+        let offset = self.offset(index);
+        let position = self
+            .breaks
+            .binary_search_by_key(&offset, |tag| tag.offset)
+            .ok()?;
+        self.breaks[position].is_cell().then_some(position)
+    }
+
+    /// True only when the marker occupies the previous cell by itself.
+    fn dedicated_cell_prefix(&self, boundary: usize, start: usize, end: usize) -> bool {
+        let preceding = self.breaks[..boundary]
+            .iter()
+            .rev()
+            .find(|tag| tag.is_cell());
+        let cell_start = preceding.map_or(0, |tag| tag.offset);
+        self.breaks[boundary].cells_opened == 1
+            && cell_start <= self.offset(start)
+            && self.text[cell_start..self.offset(end)].trim() == self.slice(start, end)
+    }
 }
 
 /// What precedes the digits.
@@ -518,21 +548,49 @@ pub(super) fn currency_markers(
     markers
 }
 
-fn prefix(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> Prefix {
+fn prefix(
+    document: &Document<'_>,
+    core: usize,
+    core_end: usize,
+    policy: super::SignPolicy,
+) -> Prefix {
     let mut found = Prefix {
         start: core,
         ..Prefix::default()
     };
     let mut cursor = core;
+    let mut borrowed_cell = false;
     loop {
         let spaced = cursor > 0 && document.chars[cursor - 1] == ' ';
         let end = if spaced { cursor - 1 } else { cursor };
         if end == 0 || document.crosses_block(end, cursor) {
             break;
         }
+        let cell = document.cell_break_at(end);
+        let dedicated = |start| {
+            cell.is_none_or(|boundary| document.dedicated_cell_prefix(boundary, start, end))
+        };
+        let currency_allowed = || {
+            if cell.is_none() {
+                return true;
+            }
+            let after = document.skip_space(core_end);
+            let scale_start = if document.at(after) == Some(')') {
+                after + 1
+            } else {
+                core_end
+            };
+            !matches!(
+                suffix(document, scale_start, false).0,
+                Suffix::Scale(Scale::Percent | Scale::Bps)
+            )
+        };
         let character = document.chars[end - 1];
         if is_currency_symbol(character) {
             let (start, currency) = marker_at(document, end - 1);
+            if !dedicated(start) || !currency_allowed() {
+                break;
+            }
             found.currencies.push(currency);
             cursor = start;
         } else if character.is_alphabetic() {
@@ -540,19 +598,31 @@ fn prefix(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> Pr
             let Some(currency) = code_currency(&word) else {
                 break;
             };
+            if !dedicated(start) || !currency_allowed() {
+                break;
+            }
             found.currencies.push(currency);
             cursor = start;
         } else if character == '(' {
+            if cell.is_some() {
+                break;
+            }
             if policy.accounting_parens && found.paren_at.is_some() {
                 found.unclear_sign = true;
             }
             found.paren_at = Some(end - 1);
             cursor = end - 1;
         } else if character == '+' {
+            if !dedicated(end - 1) {
+                break;
+            }
             found.explicit_plus = true;
             cursor = end - 1;
         } else if is_dash(character) {
             let sign = end - 1;
+            if !dedicated(sign) {
+                break;
+            }
             let before = sign.checked_sub(1).and_then(|index| document.at(index));
             // A hyphen straight after a number links the two; see `link`.
             if !spaced && before.is_some_and(char::is_numeric) {
@@ -584,19 +654,26 @@ fn prefix(document: &Document<'_>, core: usize, policy: super::SignPolicy) -> Pr
             // "$-5" and "(-5)": the currency or parenthesis may come before the sign.
             cursor = sign;
         } else {
-            if character == ';' && undecoded_entity_ends_at(document, end - 1) {
+            if cell.is_none() && character == ';' && undecoded_entity_ends_at(document, end - 1) {
                 found.unclear_sign = true;
             }
             break;
         }
         found.start = cursor;
+        if cell.is_some() {
+            borrowed_cell = true;
+            break;
+        }
     }
     let spoken_sign_end = if cursor > 0 && document.chars[cursor - 1] == ' ' {
         cursor - 1
     } else {
         cursor
     };
-    if !document.crosses_block(spoken_sign_end, cursor) {
+    if !borrowed_cell
+        && !document.crosses_block(spoken_sign_end, cursor)
+        && document.cell_break_at(spoken_sign_end).is_none()
+    {
         let (word, _) = document.word_before(spoken_sign_end);
         if word.eq_ignore_ascii_case("negative") || word.eq_ignore_ascii_case("minus") {
             found.unclear_sign = true;
@@ -858,7 +935,7 @@ fn read_number(
         core_end += 1;
     }
 
-    let before = prefix(document, core, policy);
+    let before = prefix(document, core, core_end, policy);
     let mut currencies = before.currencies.clone();
     let preceding = core.checked_sub(1).map(|index| document.chars[index]);
     // `Q3`, `v2`, `COVID-19`: letters run into the digits. A currency code may (`USD41`).

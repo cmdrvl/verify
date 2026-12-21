@@ -582,6 +582,14 @@ A `DECIMAL` with more digits or a larger scale than 0.7.6 could convert made it 
 
 `ground --schema` (or `--describe`, `--input-schema`) and `compile --input-schema` now print the schemas of what you write, with no other arguments. `compile --schema` now prints the compiled artifact's schema; 0.7.6 printed the report schema there. `--schema` and `--describe` also work before `ground` and `compile`. `verify --schema` is unchanged.
 
+### Behaviour changes in 0.10.3
+
+`verify ground` no longer reads a dash across empty HTML cells or borrows a
+currency marker from a description in the preceding cell. A dedicated
+currency cell can still qualify the amount immediately after it. It cannot
+supply currency to a percentage or basis-point value. Existing sign and
+scale rules still apply.
+
 ### Behaviour changes in 0.9.5
 
 `verify ground` keeps numbers in separate HTML cells and blocks independent.

@@ -1539,6 +1539,80 @@ fn supported_numbers_still_pass() {
 }
 
 #[test]
+fn html_cells_do_not_borrow_prefixes_from_spacers_or_prose() {
+    assert_all_pass(&[
+        case(
+            "dash separated by one spacer",
+            "<table><tr><td>-</td><td>&nbsp;</td><td>13.75000%</td></tr></table>",
+            "13.75000%",
+            n("13.75", "percent"),
+        ),
+        case(
+            "dash separated by two spacers",
+            "<table><tr><td>-</td><td>&nbsp;</td><td>&nbsp;</td><td>20.00% PIK</td></tr></table>",
+            "20.00%",
+            n("20", "percent"),
+        ),
+        case(
+            "currency embedded in prior column description",
+            "<table><tr><td>First lien senior secured delayed draw term loan - C$</td><td>15.00%</td></tr></table>",
+            "15.00%",
+            u("15", "percent", "percent"),
+        ),
+        case(
+            "dedicated currency cell before basis points",
+            "<table><tr><td>C$</td><td>125 bps</td></tr></table>",
+            "125 bps",
+            u("125", "bps", "bps"),
+        ),
+        case(
+            "dedicated currency cell before an amount",
+            "<table><tr><td>$</td><td>1,234</td></tr></table>",
+            "1,234",
+            u("1234", "units", "$"),
+        ),
+    ]);
+    assert_none_pass(&[
+        case(
+            "currency cannot skip an empty cell",
+            "<table><tr><td>US$</td><td></td><td>1,234</td></tr></table>",
+            "1,234",
+            u("1234", "units", "USD"),
+        ),
+        case(
+            "prose ending in a currency marker cannot name the next amount",
+            "<table><tr><td>Loan denominated in C$</td><td>1,234</td></tr></table>",
+            "1,234",
+            u("1234", "units", "CAD"),
+        ),
+        case(
+            "currency symbol alone does not establish USD",
+            "<table><tr><td>$</td><td>1,234</td></tr></table>",
+            "1,234",
+            u("1234", "units", "USD"),
+        ),
+        case(
+            "dash across an empty cell cannot negate a rate",
+            "<table><tr><td>-</td><td>&nbsp;</td><td>13.75000%</td></tr></table>",
+            "13.75000%",
+            n("-13.75", "percent"),
+        ),
+        case(
+            "currency in the same cell still conflicts with percent",
+            "<table><tr><td>C$15.00%</td></tr></table>",
+            "C$15.00%",
+            u("15", "percent", "percent"),
+        ),
+        case(
+            "a table scale still leaves bare amounts unbound",
+            "<table><tr><th>Amounts in millions</th></tr><tr><td>$</td><td>1,234</td></tr></table>",
+            "1,234",
+            n("1234", "millions"),
+        ),
+    ]);
+}
+
+#[test]
 fn stated_units_pass() {
     assert_all_pass(&[
         case(

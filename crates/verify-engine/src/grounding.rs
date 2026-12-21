@@ -865,15 +865,18 @@ impl NormalizedBuilder {
     }
 
     /// A tag (or a skipped element) that separates the text on either side of it.
-    fn separate(&mut self, origin: RawSpan, raised: bool, block: bool) {
+    fn separate(&mut self, origin: RawSpan, raised: bool, block: bool) -> &mut TagBreak {
         self.push(' ', origin);
         let pending = self.pending_break.get_or_insert(TagBreak {
             offset: self.text.len(),
             raised: false,
             block: false,
+            cells_opened: 0,
+            cell_closed: false,
         });
         pending.raised |= raised;
         pending.block |= block;
+        pending
     }
 
     fn push(&mut self, character: char, origin: RawSpan) {
@@ -1407,7 +1410,15 @@ fn normalize_html(bytes: &[u8]) -> Option<NormalizedText> {
                         | "tr"
                         | "ul"
                 );
-                builder.separate(RawSpan { start: index, end }, raised, block);
+                let boundary = builder.separate(RawSpan { start: index, end }, raised, block);
+                if matches!(name.as_str(), "td" | "th") {
+                    if source[index..end].starts_with("</") {
+                        boundary.cell_closed = true;
+                    } else {
+                        // Whitespace collapses, but each empty cell still separates columns.
+                        boundary.cells_opened = boundary.cells_opened.saturating_add(1);
+                    }
+                }
             }
             index = end;
             continue;
@@ -1836,6 +1847,33 @@ mod tests {
             ("10 - 20", "- 20", -20.0, "units", false, true, false),
             ("10-20", "20", 20.0, "units", false, true, false),
             ("10 – 20", "20", 20.0, "units", false, true, false),
+            (
+                "<tr><td>-</td><td>20</td></tr>",
+                "- 20",
+                -20.0,
+                "units",
+                false,
+                true,
+                false,
+            ),
+            (
+                "<tr><td>-</td><td>20</td></tr>",
+                "- 20",
+                -20.0,
+                "units",
+                false,
+                false,
+                false,
+            ),
+            (
+                "<tr><td>-</td><td>&nbsp;</td><td>20</td></tr>",
+                "- 20",
+                -20.0,
+                "units",
+                false,
+                true,
+                false,
+            ),
             ("COVID-19", "19", 19.0, "units", false, true, false),
             (
                 "<td>(0.00)</td><td>%</td>",
